@@ -23,6 +23,8 @@ THIRD_PARTY_NOTICES.md  외부 저작물의 출처, 커밋, 라이선스, 수정
 
 이 레포의 기능 작업은 `sdd` 스킬의 절차(change → plan → tasks → 구현)를 따릅니다. 문서 위치는 기능 spec이 `specs/<기능>/spec.md`, 변경 기록이 `changes/NNN-<slug>/`이며, 스킬의 기본값과 같습니다. 변경은 `<type>/NNN-<slug>` 브랜치에서 진행하고 squash merge로 main에 반영합니다.
 
+- **반영과 push**: 이 레포에서는 PR을 쓰지 않습니다. 변경이 끝나면 로컬에서 main에 squash merge하고, main만 push합니다. 변경 브랜치는 push하지 않습니다.
+
 `sdd` 스킬은 이 레포의 `global/skills/sdd*/`에 있습니다. 설치 스크립트가 완성되기 전에는 이 스킬들이 `~/.claude`에 설치되어 있지 않을 수 있습니다. 스킬을 호출할 수 없으면 `global/skills/sdd/SKILL.md`와 해당 단계의 `global/skills/sdd-<단계>/SKILL.md`를 직접 읽고 따릅니다.
 
 ### 스킬을 수정할 때
