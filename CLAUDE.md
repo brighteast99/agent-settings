@@ -10,8 +10,9 @@ global/             ~/.claude 에 적용되는 페이로드 (구조를 ~/.claude
   output-styles/
   skills/<skill>/
   (CLAUDE.md, agents/, commands/, hooks/ 는 필요해지면 추가)
-specs/              SDD 산출물
-  NNN-<slug>/       기능 단위 디렉터리 (spec.md / plan.md / tasks.md)
+specs/<기능>/spec.md  기능 spec (기능마다 하나, 현재 요구사항만)
+changes/NNN-<slug>/  변경 기록 (change.md / plan.md / tasks.md)
+tests/sdd/          sdd 스킬 검증용 예제 프로젝트와 make-fixture.sh
 third_party/<출처>/  외부 저작물의 LICENSE 전문
 THIRD_PARTY_NOTICES.md  외부 저작물의 출처, 커밋, 라이선스, 수정 여부
 ```
@@ -20,7 +21,7 @@ THIRD_PARTY_NOTICES.md  외부 저작물의 출처, 커밋, 라이선스, 수정
 
 ## SDD
 
-이 레포의 기능 작업은 `sdd` 스킬의 절차(spec → plan → tasks → 구현)를 따릅니다. 문서 위치는 `specs/NNN-<slug>/`이며, 스킬의 기본값과 같습니다.
+이 레포의 기능 작업은 `sdd` 스킬의 절차(change → plan → tasks → 구현)를 따릅니다. 문서 위치는 기능 spec이 `specs/<기능>/spec.md`, 변경 기록이 `changes/NNN-<slug>/`이며, 스킬의 기본값과 같습니다. 변경은 `<type>/NNN-<slug>` 브랜치에서 진행하고 squash merge로 main에 반영합니다.
 
 `sdd` 스킬은 이 레포의 `global/skills/sdd*/`에 있습니다. 설치 스크립트가 완성되기 전에는 이 스킬들이 `~/.claude`에 설치되어 있지 않을 수 있습니다. 스킬을 호출할 수 없으면 `global/skills/sdd/SKILL.md`와 해당 단계의 `global/skills/sdd-<단계>/SKILL.md`를 직접 읽고 따릅니다.
 
@@ -30,8 +31,8 @@ THIRD_PARTY_NOTICES.md  외부 저작물의 출처, 커밋, 라이선스, 수정
 
 - **SDD로 진행하는 변경**: 스킬의 절차, 규칙, 판단 기준, 산출물 형식이 바뀌는 변경입니다.
 - **바로 수정하는 변경**: 의미가 바뀌지 않는 문구 수정, 오타 수정, 서식 정리입니다. 애매하면 SDD로 진행합니다.
-- **규칙 버전 고정**: `sdd` 스킬을 수정하는 기능은, 그 기능을 시작할 때 커밋되어 있던 `sdd` 스킬의 규칙으로 처음부터 끝까지 진행합니다. 새 규칙은 그 기능이 `done`이 된 뒤부터 적용합니다.
-- **수용 기준 검증**: 스킬의 AC는 "어떤 상황에서 Claude가 어떻게 행동해야 하는가"의 형태로 씁니다. 검증할 때는 변경된 스킬만 읽은 서브에이전트에게 그 상황을 주고, 실제 행동이 AC와 일치하는지 확인합니다.
+- **규칙 버전 고정**: `sdd` 스킬을 수정하는 변경은, 그 변경을 시작할 때 커밋되어 있던 `sdd` 스킬의 규칙으로 처음부터 끝까지 진행합니다. 새 규칙은 그 변경이 `done`이 된 뒤부터 적용합니다.
+- **수용 기준 검증**: 스킬의 AC는 "어떤 상황에서 Claude가 어떻게 행동해야 하는가"의 형태로 씁니다. 검증할 때는 변경된 스킬만 읽은 서브에이전트에게 그 상황을 주고, 실제 행동이 AC와 일치하는지 확인합니다. `sdd` 스킬의 예제 프로젝트는 `tests/sdd/make-fixture.sh`로 만듭니다.
 
 ## 제약
 

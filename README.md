@@ -14,8 +14,8 @@
 
 ## 설치
 
-> 설치 스크립트는 아직 구현되지 않았습니다. 요구사항은 [specs/001-global-install/spec.md](specs/001-global-install/spec.md)에서 확정하는 중입니다.
+> 설치 스크립트는 아직 구현되지 않았습니다. 요구사항은 `feat/001-global-install` 브랜치의 `specs/global-install/spec.md`와 `changes/001-global-install/change.md`에서 확정하는 중입니다.
 
 ## 개발 방식
 
-이 레포는 spec → plan → tasks → 구현 순서의 SDD로 작업합니다. 절차는 이 레포에 포함된 [sdd 스킬](global/skills/sdd/SKILL.md)에 정의되어 있고, 레포 고유의 규칙은 [CLAUDE.md](CLAUDE.md)에 있습니다.
+이 레포는 SDD로 작업합니다. 기능마다 `specs/<기능>/spec.md`에 현재 요구사항을 두고, 변경마다 `changes/NNN-<slug>/`에 변경 기록을 남깁니다. 절차는 이 레포에 포함된 [sdd 스킬](global/skills/sdd/SKILL.md)에 정의되어 있고, 레포 고유의 규칙은 [CLAUDE.md](CLAUDE.md)에 있습니다.
