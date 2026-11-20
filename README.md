@@ -18,4 +18,4 @@
 
 ## 개발 방식
 
-이 레포는 spec → plan → tasks → 구현 순서의 SDD로 작업합니다. 자세한 규칙은 [CLAUDE.md](CLAUDE.md)를 참고하세요.
+이 레포는 spec → plan → tasks → 구현 순서의 SDD로 작업합니다. 절차는 이 레포에 포함된 [sdd 스킬](global/skills/sdd/SKILL.md)에 정의되어 있고, 레포 고유의 규칙은 [CLAUDE.md](CLAUDE.md)에 있습니다.
