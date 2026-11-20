@@ -1,0 +1,17 @@
+# Secrets and machine-local Claude state: never commit these
+.credentials.json
+settings.local.json
+*.local.json
+.env
+.env.*
+
+# Python artifacts from bundled skill scripts
+__pycache__/
+*.pyc
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
