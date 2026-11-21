@@ -40,9 +40,13 @@ THIRD_PARTY_NOTICES.md  외부 저작물의 출처, 커밋, 라이선스, 수정
 
 - **비밀 정보 금지**: `.credentials.json`, `settings.local.json`, 토큰, 개인 경로를 `global/`에 넣지 않습니다.
 - **추가 런타임 금지**: 설치 스크립트는 Windows에서는 Windows PowerShell 5.1만, macOS/Linux에서는 bash만으로 동작해야 합니다. node·python 설치를 전제하지 않습니다. (macOS 기본 bash는 3.2입니다.)
-- **PowerShell 5.1 인코딩**: 비ASCII 문자가 들어간 `.ps1` 파일은 UTF-8 with BOM으로 저장해야 PowerShell 5.1이 올바르게 읽습니다.
+- **PowerShell 5.1 인코딩**: 비ASCII 문자가 들어간 `.ps1` 파일은 UTF-8 with BOM으로 저장해야 PowerShell 5.1이 올바르게 읽습니다. `install.ps1`과 `tests/install/run.ps1`은 ASCII로만 씁니다. 한글이 필요하면 `[char]0xD55C`처럼 문자 코드로 만듭니다.
+- **PowerShell 5.1의 심볼릭 링크**: `New-Item -ItemType SymbolicLink`는 개발자 모드가 켜져 있어도 관리자 권한을 요구하며 실패합니다. 심볼릭 링크는 `CreateSymbolicLink` API에 `SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE`(0x2)를 넘겨 만듭니다. junction이나 디렉터리 링크에는 `Remove-Item -Recurse`를 쓰지 않습니다. 링크가 가리키는 디렉터리의 내용까지 지워질 수 있습니다.
 - **비관리 항목 보호**: `~/.claude` 안에서 이 레포가 관리하지 않는 항목(`skills/synced`, `.credentials.json`, `projects/`, 사용자가 직접 추가한 스킬 등)은 수정하거나 삭제하지 않습니다.
-- **실제 환경에서 테스트 금지**: 스크립트를 검증할 때는 실제 `~/.claude`가 아니라 임시 디렉터리를 대상으로 지정하여 실행합니다.
+- **실제 환경에서 테스트 금지**: 스크립트를 검증할 때는 실제 `~/.claude`가 아니라 임시 디렉터리를 대상으로 지정하여 실행합니다(`-Target` / `--target`). 실제 `~/.claude`에는 `-DryRun` / `--dry-run`만 실행합니다. 설치 스크립트를 고치면 다음 검증을 모두 통과시킵니다.
+  - Windows: `powershell -NoProfile -ExecutionPolicy Bypass -File tests/install/run.ps1`
+  - Linux: WSL에서 `bash tests/install/run.sh`
+  - bash 3.2: Docker `bash:3.2` 이미지에서 `bash tests/install/run.sh` (레포를 읽기 전용으로 마운트)
 
 ## 스킬 갱신
 
