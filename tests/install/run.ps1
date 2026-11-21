@@ -17,7 +17,7 @@ $ErrorActionPreference = 'Stop'
 
 $RepoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 $InstallScript = Join-Path $RepoRoot 'install.ps1'
-$WorkRoot = Join-Path ([IO.Path]::GetTempPath()) ('claude-settings-tests-' + [guid]::NewGuid().ToString('N'))
+$WorkRoot = Join-Path ([IO.Path]::GetTempPath()) ('agent-settings-tests-' + [guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($WorkRoot)
 
 $script:Failures = New-Object System.Collections.Generic.List[string]
@@ -57,15 +57,15 @@ function New-Sandbox([string]$RepoName = 'repo') {
     }
 }
 
-function Invoke-Install($Sandbox, [string[]]$ExtraArgs = @(), [string]$Faults = '') {
-    $old = $env:CLAUDE_SETTINGS_TEST_FAULTS
-    if ($Faults) { $env:CLAUDE_SETTINGS_TEST_FAULTS = $Faults } else { Remove-Item Env:CLAUDE_SETTINGS_TEST_FAULTS -ErrorAction SilentlyContinue }
+function Invoke-Install($Sandbox, [string[]]$ExtraArgs = @(), [string]$Faults = '', [string]$Tool = 'Claude') {
+    $old = $env:AGENT_SETTINGS_TEST_FAULTS
+    if ($Faults) { $env:AGENT_SETTINGS_TEST_FAULTS = $Faults } else { Remove-Item Env:AGENT_SETTINGS_TEST_FAULTS -ErrorAction SilentlyContinue }
     try {
-        $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $Sandbox.Repo 'install.ps1'), '-Target', $Sandbox.Target) + $ExtraArgs
+        $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $Sandbox.Repo 'install.ps1'), '-Tool', $Tool, '-Target', $Sandbox.Target) + $ExtraArgs
         $out = & powershell.exe @argList 2>&1 | ForEach-Object { "$_" }
         $code = $LASTEXITCODE
     } finally {
-        if ($null -ne $old) { $env:CLAUDE_SETTINGS_TEST_FAULTS = $old } else { Remove-Item Env:CLAUDE_SETTINGS_TEST_FAULTS -ErrorAction SilentlyContinue }
+        if ($null -ne $old) { $env:AGENT_SETTINGS_TEST_FAULTS = $old } else { Remove-Item Env:AGENT_SETTINGS_TEST_FAULTS -ErrorAction SilentlyContinue }
     }
     return [pscustomobject]@{ Code = $code; Output = ($out -join "`n") }
 }
@@ -163,7 +163,7 @@ Invoke-Scenario 'AC-5 second run is unchanged and makes no backup' {
         Assert-That ($r.Output -match ('\[unchanged\] ' + [regex]::Escape($rel) + '(\s|$)')) "$rel should be unchanged on second run`n$($r.Output)"
     }
     Assert-That (-not ($r.Output -match '\[(linked|junction|copied|replaced|failed)\]')) "second run should not change anything`n$($r.Output)"
-    Assert-That (-not (Test-Path -LiteralPath (Join-Path $s.Target 'claude-settings-backups'))) 'no backup directory should exist'
+    Assert-That (-not (Test-Path -LiteralPath (Join-Path $s.Target 'agent-settings-backups'))) 'no backup directory should exist'
 }
 
 Invoke-Scenario 'AC-9 repo path with spaces and Hangul' {
@@ -201,7 +201,7 @@ Invoke-Scenario 'AC-10 no symlink: junctions, copies, guidance' {
 
 Invoke-Scenario 'AC-11 explicit target leaves real config untouched' {
     $real = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $HOME '.claude' }
-    $watch = @('CLAUDE.md', 'settings.json', 'skills', 'agents', 'commands', 'output-styles', 'hooks', 'claude-settings-backups')
+    $watch = @('CLAUDE.md', 'settings.json', 'skills', 'agents', 'commands', 'output-styles', 'hooks', 'agent-settings-backups')
     $before = Get-Snapshot $real $watch
     $s = New-Sandbox
     $r = Invoke-Install $s
@@ -231,7 +231,7 @@ Invoke-Scenario 'AC-4 different settings.json is backed up and replaced' {
     $r = Invoke-Install $s
     Assert-That ($r.Code -eq 0) "exit code should be 0 but was $($r.Code)`n$($r.Output)"
     Assert-That ($r.Output -match '\[replaced\] settings\.json') "settings.json should be reported as replaced`n$($r.Output)"
-    $backups = @(Get-ChildItem -LiteralPath (Join-Path $s.Target 'claude-settings-backups') -Directory -ErrorAction SilentlyContinue)
+    $backups = @(Get-ChildItem -LiteralPath (Join-Path $s.Target 'agent-settings-backups') -Directory -ErrorAction SilentlyContinue)
     Assert-That ($backups.Count -eq 1) "exactly one backup directory should exist, found $($backups.Count)"
     if ($backups.Count -eq 1) {
         $bk = Join-Path $backups[0].FullName 'settings.json'
@@ -298,7 +298,7 @@ Invoke-Scenario 'AC-14 credentials file is never touched' {
     Assert-That ($r.Code -eq 0) "exit code should be 0 but was $($r.Code)`n$($r.Output)"
     Assert-That ((Get-Hash $cred) -eq $hash -and (Get-Item -LiteralPath $cred -Force).LastWriteTimeUtc -eq $mtime) 'credentials file changed'
     Assert-That (-not ($r.Output -match [regex]::Escape($secret))) 'output must not contain the credentials content'
-    $bkRoot = Join-Path $s.Target 'claude-settings-backups'
+    $bkRoot = Join-Path $s.Target 'agent-settings-backups'
     $leaked = @(Get-ChildItem -LiteralPath $bkRoot -Recurse -Force -Filter '.credentials.json' -ErrorAction SilentlyContinue)
     Assert-That ($leaked.Count -eq 0) 'backup directory must not contain a credentials file'
     Assert-That (-not (Test-Path -LiteralPath (Join-Path $s.Target 'skills\.credentials.json'))) 'credentials file in the payload must not be applied'
@@ -369,6 +369,71 @@ Invoke-Scenario 'AC-8 dry run changes nothing' {
     Assert-That ($before -eq $after) 'dry run changed the target directory'
     Assert-That ($r2.Output -match '\[would-replace\] settings\.json') "dry run should report the replacement`n$($r2.Output)"
     Assert-That ($r2.Output -match '\[would-remove\] skills/beta') "dry run should report the orphan removal`n$($r2.Output)"
+}
+
+Invoke-Scenario 'Codex config and shared instruction mapping' {
+    $s = New-Sandbox
+    [void][IO.Directory]::CreateDirectory($s.Target)
+    $before = "model = `"fixture-model`"`r`n'model_reasoning_effort' = 'low' # keep`r`ntext = '''`r`n[fixture]`r`nmodel_reasoning_effort = 'low'`r`n'''`r`n[profiles.fixture]`r`nmodel_reasoning_effort = 'medium'`r`n"
+    $expected = $before.Replace("'low' # keep", '"high" # keep')
+    $config = Join-Path $s.Target 'config.toml'
+    [IO.File]::WriteAllText($config, $before)
+    [IO.File]::WriteAllText((Join-Path $s.Target 'auth.json'), 'private-fixture')
+    [IO.File]::WriteAllText((Join-Path $s.Global 'AGENTS.md'), 'global-fixture')
+    [IO.File]::WriteAllText((Join-Path $s.Repo 'AGENTS.md'), 'project-fixture')
+    $legacy = Join-Path $s.Target 'claude-settings-backups'
+    [void][IO.Directory]::CreateDirectory($legacy)
+    [IO.File]::WriteAllText((Join-Path $legacy 'marker'), 'old-backup')
+
+    $dry = Invoke-Install $s -Tool Codex -ExtraArgs @('-DryRun')
+    Assert-That ($dry.Code -eq 0 -and $dry.Output -match '\[would-update\] config.toml') $dry.Output
+    Assert-That ([IO.File]::ReadAllText($config) -ceq $before) 'dry-run changed config'
+    $r = Invoke-Install $s -Tool Codex -Faults 'nosymlink'
+    Assert-That ($r.Code -eq 0) $r.Output
+    Assert-That ([IO.File]::ReadAllText($config) -ceq $expected) 'managed value or unrelated bytes differ'
+    $backups = @(Get-ChildItem (Join-Path $s.Target 'agent-settings-backups') -Directory)
+    Assert-That ($backups.Count -eq 1) 'expected one backup'
+    Assert-That ([IO.File]::ReadAllText((Join-Path $backups[0].FullName 'config.toml')) -ceq $before) 'backup differs'
+    Assert-That ([IO.File]::ReadAllText((Join-Path $s.Target 'AGENTS.md')) -ceq 'global-fixture') 'wrong Codex instructions'
+    Assert-That (-not (Test-Path (Join-Path $s.Target 'settings.json'))) 'Claude settings crossed target'
+    Assert-That ([IO.File]::ReadAllText((Join-Path $s.Target 'auth.json')) -ceq 'private-fixture') 'auth changed'
+    Assert-That ([IO.File]::ReadAllText((Join-Path $legacy 'marker')) -ceq 'old-backup') 'legacy backup changed'
+    $again = Invoke-Install $s -Tool Codex -Faults 'nosymlink'
+    Assert-That ($again.Code -eq 0 -and $again.Output -match '\[unchanged\] config.toml') $again.Output
+    $claudeTarget = Join-Path $s.Base 'claude'
+    $s.Target = $claudeTarget
+    $claude = Invoke-Install $s -Faults 'nosymlink'
+    Assert-That ($claude.Code -eq 0) $claude.Output
+    Assert-That ([IO.File]::ReadAllText((Join-Path $claudeTarget 'CLAUDE.md')) -ceq 'global-fixture') 'wrong Claude instructions'
+    Assert-That ([IO.File]::ReadAllText($config) -ceq $expected) 'Claude install altered Codex'
+}
+
+Invoke-Scenario 'Codex rejects ambiguous config without writing' {
+    $s = New-Sandbox
+    [void][IO.Directory]::CreateDirectory($s.Target)
+    $config = Join-Path $s.Target 'config.toml'
+    $original = "model_reasoning_effort='low'`n'model_reasoning_effort'='medium'`n"
+    [IO.File]::WriteAllText($config, $original)
+    $r = Invoke-Install $s -Tool Codex
+    Assert-That ($r.Code -ne 0 -and [IO.File]::ReadAllText($config) -ceq $original) 'unsafe edit of duplicate keys'
+    Assert-That (-not (Test-Path (Join-Path $s.Target 'skills'))) 'unexpected partial install'
+}
+
+Invoke-Scenario 'Codex config failure preserves original and separate skills root' {
+    $s = New-Sandbox
+    [void][IO.Directory]::CreateDirectory($s.Target)
+    $path = Join-Path $s.Target 'config.toml'
+    $original = "# nothing pinned`n[profiles.sample]`nmodel_reasoning_effort = 'low'"
+    [IO.File]::WriteAllText($path, $original)
+    $skills = Join-Path $s.Base 'custom-skills'
+    $r = Invoke-Install $s -Tool Codex -Faults 'failcreate:config.toml' -ExtraArgs @('-SkillsTarget', $skills)
+    Assert-That ($r.Code -ne 0 -and [IO.File]::ReadAllText($path) -ceq $original) 'failed replacement modified config'
+    Assert-That (-not (Test-Path $skills)) 'failure left skill files'
+    $r = Invoke-Install $s -Tool Codex -ExtraArgs @('-SkillsTarget', $skills)
+    $expected = $original.Replace('[profiles.sample]', "model_reasoning_effort = `"high`"`n[profiles.sample]")
+    Assert-That ($r.Code -eq 0 -and [IO.File]::ReadAllText($path) -ceq $expected) $r.Output
+    Assert-That (Test-Path (Join-Path $skills 'alpha/SKILL.md')) 'separate skills root missing'
+    Assert-That (-not (Test-Path (Join-Path $s.Target 'skills'))) 'skills installed into the settings root'
 }
 
 # ---------------------------------------------------------------------------

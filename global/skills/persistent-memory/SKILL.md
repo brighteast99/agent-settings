@@ -6,6 +6,8 @@ description: >-
 
 # Persistent Memory
 
+On Codex, set MEMORY_DIR to the approved project-local memory directory before calling the helper. The defaults below apply to the Claude Code layout.
+
 The judgment call — when to persist something, what to write, how much — is calibrated per model. Pick the file for the model actually running:
 
 | Model | File |

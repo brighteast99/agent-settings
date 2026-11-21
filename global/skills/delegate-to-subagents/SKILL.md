@@ -6,6 +6,8 @@ description: >-
 
 # Delegating to Subagents
 
+On Codex, use its available subagent tool and apply the brief and closeout checks in this skill manually. The optional hook configuration below is for Claude Code.
+
 This skill's substantive guidance (deciding whether to delegate, briefing, coordinating a hierarchy, verifying results, handling blocked/loop cases, and everything else) is calibrated per model. Read the file matching the model you're running as before applying it.
 
 | Model | File |

@@ -5,6 +5,8 @@ description: Router for thinking like a senior, principal, distinguished/fellow,
 
 # Senior + Principal + Distinguished + Executive Engineer Mindset (router)
 
+On Codex, request an explicit choice before hard-to-reverse edits using the available user-input tool or the conversation. Apply the check manually when the optional Claude hook is unavailable.
+
 The gap between junior and senior isn't "how well you write code" — it's **what you think about before you write it.** This skill bundles that thinking process — four stacked lenses (Senior/Principal/Distinguished/Executive), a workflow of sub-skills, and a three-track classification (Spike/Bounded/Structural) — and is tuned per model, because how much hand-holding, effort, and narration each part needs differs by tier.
 
 | Model | File |

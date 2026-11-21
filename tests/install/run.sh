@@ -12,7 +12,7 @@ set -u
 
 repo_root="$(cd "$(dirname "$0")/../.." && pwd -P)"
 install_script="$repo_root/install.sh"
-work_root="$(mktemp -d "${TMPDIR:-/tmp}/claude-settings-tests.XXXXXX")"
+work_root="$(mktemp -d "${TMPDIR:-/tmp}/agent-settings-tests.XXXXXX")"
 trap 'rm -rf "$work_root"' EXIT
 
 only="$*"
@@ -53,6 +53,8 @@ new_sandbox() {
     printf 'style v1\n' > "$global/output-styles/style.md"
     printf '{\n  "outputStyle": "style"\n}\n' > "$global/settings.json"
     cp "$install_script" "$repo/install.sh"
+    mkdir -p "$repo/scripts"
+    cp "$repo_root/scripts/update-codex-config.awk" "$repo/scripts/"
     repo="$(cd "$repo" && pwd -P)"
     global="$repo/global"
 }
@@ -62,7 +64,7 @@ items="settings.json skills/alpha skills/beta output-styles/style.md"
 run_install() {
     # run_install <faults> [extra args...]; sets $out and $code
     faults="$1"; shift
-    out="$(CLAUDE_SETTINGS_TEST_FAULTS="$faults" bash "$repo/install.sh" --target "$tgt" "$@" 2>&1)"
+    out="$(AGENT_SETTINGS_TEST_FAULTS="$faults" bash "$repo/install.sh" --tool claude --target "$tgt" "$@" 2>&1)"
     code=$?
 }
 
@@ -129,7 +131,7 @@ t_ac5() {
     check "second run exit code should be 0 (was $code)" equals "$code" 0
     for rel in $items; do check "$rel should be unchanged" out_has "\[unchanged\] $rel"; done
     check "second run should change nothing" out_lacks "$changed_any"
-    check "no backup directory" not_exists "$tgt/claude-settings-backups"
+    check "no backup directory" not_exists "$tgt/agent-settings-backups"
 }
 
 t_ac9() {
@@ -163,7 +165,7 @@ t_ac11() {
     check "explicit target should receive items" is_link_to "$tgt/settings.json" "$global/settings.json"
 }
 real_snapshot() {
-    for p in CLAUDE.md settings.json skills agents commands output-styles hooks claude-settings-backups; do
+    for p in CLAUDE.md settings.json skills agents commands output-styles hooks agent-settings-backups; do
         if exists "$1/$p"; then ls -laR "$1/$p" 2> /dev/null; else echo "$p absent"; fi
     done
 }
@@ -175,9 +177,9 @@ t_ac4() {
     run_install ""
     check "exit code should be 0 (was $code)" equals "$code" 0
     check "settings.json should be replaced" out_has '\[replaced\] settings\.json'
-    n="$(ls "$tgt/claude-settings-backups" 2> /dev/null | wc -l | tr -d ' ')"
+    n="$(ls "$tgt/agent-settings-backups" 2> /dev/null | wc -l | tr -d ' ')"
     check "exactly one backup directory (found $n)" equals "$n" 1
-    bk="$(ls -d "$tgt"/claude-settings-backups/* 2> /dev/null | head -n 1)"
+    bk="$(ls -d "$tgt"/agent-settings-backups/* 2> /dev/null | head -n 1)"
     check "backup should hold the original" is_plain_with_sum "$bk/settings.json" "$orig"
     check "output should show backup location" out_has "Backups: "
     check "all items should be links" all_linked
@@ -266,9 +268,88 @@ t_ac14() {
     check "credentials content must not change" equals "$(cksum < "$tgt/.credentials.json")" "$sum"
     check "credentials file must not be modified" equals "$(find "$tgt/.credentials.json" -newer "$base/ref")" ""
     check "output must not contain the credentials content" out_lacks "$secret"
-    check "backups must not contain a credentials file" equals "$(find "$tgt" -path '*claude-settings-backups*' -name '.credentials.json' 2> /dev/null)" ""
+    check "backups must not contain a credentials file" equals "$(find "$tgt" -path '*agent-settings-backups*' -name '.credentials.json' 2> /dev/null)" ""
     check "credentials file in the payload must not be applied" not_exists "$tgt/skills/.credentials.json"
 }
+
+t_codex() {
+    new_sandbox
+    mkdir -p "$tgt/claude-settings-backups"
+    printf 'existing backup\n' > "$tgt/claude-settings-backups/marker"
+    printf 'global instructions\n' > "$global/AGENTS.md"
+    printf 'project instructions\n' > "$repo/AGENTS.md"
+    printf 'private fixture\n' > "$tgt/auth.json"
+    cat > "$tgt/config.toml" <<'EOF'
+model = "fixture-model"
+"model_reasoning_effort" = "low" # preserve
+notes = """
+[example]
+model_reasoning_effort = "low"
+"""
+[profiles.test]
+model_reasoning_effort = "medium"
+EOF
+    cp "$tgt/config.toml" "$base/original"
+    sed 's/"low" # preserve/"high" # preserve/' "$base/original" > "$base/expected"
+    out="$(bash "$repo/install.sh" --tool codex --target "$tgt" --dry-run 2>&1)"; code=$?
+    check "Codex dry-run should succeed (was $code)" equals "$code" 0
+    check "dry-run should report the config update" out_has '\[would-update\] config.toml'
+    check "dry-run should preserve config" cmp -s "$tgt/config.toml" "$base/original"
+    out="$(AGENT_SETTINGS_TEST_FAULTS=nosymlink bash "$repo/install.sh" --tool codex --target "$tgt" 2>&1)"; code=$?
+    check "Codex install should succeed (was $code)" equals "$code" 0
+    check "only the managed setting should change" cmp -s "$tgt/config.toml" "$base/expected"
+    check "Codex must install shared instructions" cmp -s "$tgt/AGENTS.md" "$global/AGENTS.md"
+    check "Codex must install skills" cmp -s "$tgt/skills/alpha/SKILL.md" "$global/skills/alpha/SKILL.md"
+    check "Claude settings should not be applied to Codex" not_exists "$tgt/settings.json"
+    check "previous backup retained" equals "$(cat "$tgt/claude-settings-backups/marker")" "existing backup"
+    check "auth unchanged" equals "$(cat "$tgt/auth.json")" "private fixture"
+    backup="$(find "$tgt/agent-settings-backups" -name config.toml -type f | head -n 1)"
+    check "backup should contain original bytes" cmp -s "$backup" "$base/original"
+    out="$(AGENT_SETTINGS_TEST_FAULTS=nosymlink bash "$repo/install.sh" --tool codex --target "$tgt" 2>&1)"; code=$?
+    check "Codex rerun succeeds" equals "$code" 0
+    check "Codex rerun leaves managed value unchanged" out_has '\[unchanged\] config.toml'
+    claude="$base/claude"
+    out="$(bash "$repo/install.sh" --tool claude --target "$claude" 2>&1)"; code=$?
+    check "Claude install should succeed" equals "$code" 0
+    check "Claude receives the mapped filename" cmp -s "$claude/CLAUDE.md" "$global/AGENTS.md"
+    check "Claude install must preserve Codex config" cmp -s "$tgt/config.toml" "$base/expected"
+}
+
+t_codex_reject() {
+    new_sandbox
+    out="$(bash "$repo/install.sh" --target "$tgt" < /dev/null 2>&1)"; code=$?
+    check "noninteractive missing tool must fail" equals "$code" 2
+    check "missing tool must not create a target" not_exists "$tgt"
+    mkdir "$tgt"
+    printf 'model_reasoning_effort = "low"\nmodel_reasoning_effort = "medium"\n' > "$tgt/config.toml"
+    cp "$tgt/config.toml" "$base/original"
+    out="$(bash "$repo/install.sh" --tool codex --target "$tgt" 2>&1)"; code=$?
+    check "ambiguous config must fail" equals "$code" 1
+    check "ambiguous original stays unchanged" cmp -s "$tgt/config.toml" "$base/original"
+    check "no partial skill install" not_exists "$tgt/skills"
+}
+
+t_codex_restore() {
+    new_sandbox
+    mkdir "$tgt"
+    skills="$base/custom-skills"
+    printf '# no pinned model\r\n[profiles.sample]\r\nmodel_reasoning_effort = "low"' > "$tgt/config.toml"
+    cp "$tgt/config.toml" "$base/original"
+    out="$(AGENT_SETTINGS_TEST_FAULTS=failcreate:config.toml bash "$repo/install.sh" --tool codex --target "$tgt" --skills-target "$skills" 2>&1)"; code=$?
+    check "config update failure is reported" equals "$code" 1
+    check "config update failure preserves original" cmp -s "$tgt/config.toml" "$base/original"
+    check "no skills applied after config failure" not_exists "$skills"
+    out="$(bash "$repo/install.sh" --tool codex --target "$tgt" --skills-target "$skills" 2>&1)"; code=$?
+    check "separate skills target installs" equals "$code" 0
+    printf '# no pinned model\r\nmodel_reasoning_effort = "high"\r\n[profiles.sample]\r\nmodel_reasoning_effort = "low"' > "$base/expected"
+    check "exact inserted top-level key and CRLF" cmp -s "$tgt/config.toml" "$base/expected"
+    check "skills installed to custom location" is_link_to "$skills/alpha" "$global/skills/alpha"
+    check "settings target has no skills directory" not_exists "$tgt/skills"
+}
+
+scenario Codex-restore t_codex_restore
+scenario Codex-config t_codex
+scenario Codex-invalid t_codex_reject
 
 scenario AC-2 t_ac2
 scenario AC-3 t_ac3

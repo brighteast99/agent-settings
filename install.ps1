@@ -1,31 +1,9 @@
-<#
-.SYNOPSIS
-  Apply this repository's global/ payload to the Claude Code config directory.
-
-.DESCRIPTION
-  Each managed item (top-level CLAUDE.md and settings.json, and every entry
-  directly under skills/, agents/, commands/, output-styles/, hooks/) is linked
-  into the target directory so that 'git pull' updates it in place.
-
-  Link order: symbolic link -> junction (directories only) -> copy.
-  Windows PowerShell 5.1's New-Item ignores Developer Mode for symbolic links,
-  so links are created through CreateSymbolicLink with the
-  SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE flag.
-
-  Usage:
-    powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 [-Target <dir>] [-DryRun]
-
-  Test only:
-    CLAUDE_SETTINGS_TEST_FAULTS  comma-separated fault injections
-      nosymlink              treat symbolic link creation as failed
-      failcreate:<relpath>   fail creating the new item for <relpath>
-
-  This file must stay ASCII-only so that Windows PowerShell 5.1 reads it
-  correctly without a byte order mark.
-#>
+<# Apply agent-settings with Windows PowerShell 5.1. #>
 [CmdletBinding()]
 param(
+    [ValidateSet('Claude', 'Codex')][string]$Tool,
     [string]$Target,
+    [string]$SkillsTarget,
     [switch]$DryRun
 )
 
@@ -36,22 +14,71 @@ $ErrorActionPreference = 'Stop'
 # Configuration
 # ---------------------------------------------------------------------------
 
+if (-not $Tool) {
+    if ([Console]::IsInputRedirected) {
+        [Console]::Error.WriteLine('Specify -Tool Claude or -Tool Codex in non-interactive mode.')
+        exit 2
+    }
+    do {
+        Write-Host 'Apply settings to [1] Claude Code, [2] Codex, or [q] Cancel: ' -NoNewline
+        $choice = [Console]::ReadLine()
+        switch ($choice) {
+            { $_ -in '1','claude' } { $Tool = 'Claude' }
+            { $_ -in '2','codex' } { $Tool = 'Codex' }
+            { [string]::IsNullOrWhiteSpace($_) -or $_ -eq 'q' } { exit 0 }
+            default { Write-Host 'Choose 1, 2, or q.' }
+        }
+    } until ($Tool)
+}
+
 $RepoRoot = [IO.Path]::GetFullPath($PSScriptRoot)
 $Payload = Join-Path $RepoRoot 'global'
 $TopFiles = @('CLAUDE.md', 'settings.json')
 $ItemDirs = @('skills', 'agents', 'commands', 'output-styles', 'hooks')
-# Never managed even if present in the payload: credentials and machine-local files.
-$Excluded = @('.credentials.json', 'settings.local.json')
+$Excluded = @('.credentials.json', 'settings.local.json', 'auth.json')
 
-if (-not $Target) {
-    if ($env:CLAUDE_CONFIG_DIR) { $Target = $env:CLAUDE_CONFIG_DIR }
-    else { $Target = Join-Path $HOME '.claude' }
+if ($Tool -eq 'Codex') {
+    if (-not $SkillsTarget) {
+        if ($Target) { $SkillsTarget = Join-Path $Target 'skills' }
+        else { $SkillsTarget = Join-Path $HOME '.agents/skills' }
+    }
+    if (-not $Target) {
+        if ($env:CODEX_HOME) { $Target = $env:CODEX_HOME }
+        else { $Target = Join-Path $HOME '.codex' }
+    }
+    $TopFiles = @('AGENTS.md')
+    $ItemDirs = @('skills')
+} else {
+    if ($SkillsTarget) { throw '-SkillsTarget requires Codex.' }
+    if (-not $Target) {
+        if ($env:CLAUDE_CONFIG_DIR) { $Target = $env:CLAUDE_CONFIG_DIR }
+        else { $Target = Join-Path $HOME '.claude' }
+    }
+    $SkillsTarget = Join-Path $Target 'skills'
 }
-$Target = [IO.Path]::GetFullPath($Target)
+$Target = [IO.Path]::GetFullPath($Target).TrimEnd('\')
+$SkillsTarget = [IO.Path]::GetFullPath($SkillsTarget).TrimEnd('\')
+
+function Test-UnderPath([string]$Path, [string]$Root) {
+    return ($Path -eq $Root) -or $Path.StartsWith(($Root + '\'), [StringComparison]::OrdinalIgnoreCase)
+}
+
+foreach ($root in $Target, $SkillsTarget) {
+    if ((Test-UnderPath $RepoRoot $root) -or (Test-UnderPath $root $Payload)) {
+        throw 'Target overlaps the repository root or payload.'
+    }
+}
+if ($Tool -eq 'Codex' -and $SkillsTarget -ne (Join-Path $Target 'skills') -and
+    ((Test-UnderPath $Target $SkillsTarget) -or (Test-UnderPath $SkillsTarget $Target))) {
+    throw 'Settings and skills directories overlap.'
+}
 
 $Faults = @()
-if ($env:CLAUDE_SETTINGS_TEST_FAULTS) {
-    $Faults = @($env:CLAUDE_SETTINGS_TEST_FAULTS -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+$rawFaults = $env:AGENT_SETTINGS_TEST_FAULTS
+if ($null -eq $rawFaults) { $rawFaults = $env:AGENT_CONFIG_TEST_FAULTS }
+if ($null -eq $rawFaults) { $rawFaults = $env:CLAUDE_SETTINGS_TEST_FAULTS }
+if ($rawFaults) {
+    $Faults = @($rawFaults -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 }
 
 # ---------------------------------------------------------------------------
@@ -60,7 +87,7 @@ if ($env:CLAUDE_SETTINGS_TEST_FAULTS) {
 
 $NativeAvailable = $false
 try {
-    Add-Type -Namespace ClaudeSettings -Name Native -MemberDefinition @'
+    Add-Type -Namespace AgentSettings -Name Native -MemberDefinition @'
 [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
 public static extern bool CreateSymbolicLink(string lpSymlinkFileName, string lpTargetFileName, int dwFlags);
 '@
@@ -75,13 +102,13 @@ function New-SymLink([string]$Path, [string]$LinkTarget, [bool]$IsDirectory) {
     if (-not $NativeAvailable) { return $false }
     $flags = 0x2                       # SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE
     if ($IsDirectory) { $flags += 0x1 } # SYMBOLIC_LINK_FLAG_DIRECTORY
-    return [ClaudeSettings.Native]::CreateSymbolicLink($Path, $LinkTarget, $flags)
+    return [AgentSettings.Native]::CreateSymbolicLink($Path, $LinkTarget, $flags)
 }
 
 # Decide once per run whether symbolic links can be created, using a scratch
 # directory outside the target so that a dry run never touches the target.
 function Test-SymlinkSupport {
-    $probe = Join-Path ([IO.Path]::GetTempPath()) ('claude-settings-probe-' + [guid]::NewGuid().ToString('N'))
+    $probe = Join-Path ([IO.Path]::GetTempPath()) ('agent-settings-probe-' + [guid]::NewGuid().ToString('N'))
     [void][IO.Directory]::CreateDirectory($probe)
     try {
         $src = Join-Path $probe 'src'
@@ -153,6 +180,7 @@ function Test-SameContent([string]$A, [string]$B) {
 function Get-ManagedItems {
     $items = New-Object System.Collections.Generic.List[string]
     foreach ($name in $TopFiles) {
+        if ($name -eq "CLAUDE.md" -and (Test-Path -LiteralPath (Join-Path $Payload "AGENTS.md") -PathType Leaf)) { $items.Add($name); continue }
         if (Test-Path -LiteralPath (Join-Path $Payload $name)) { $items.Add($name) }
     }
     foreach ($dir in $ItemDirs) {
@@ -215,7 +243,8 @@ function Move-PathEntry([string]$From, [string]$To) {
 
 function Get-BackupRoot {
     if (-not $script:BackupRoot) {
-        $parent = Join-Path $Target 'claude-settings-backups'
+        $parent = Join-Path $Target 'agent-settings-backups'
+        if (Test-IsLink $parent) { throw "Backup directory is a link." }
         $candidate = Join-Path $parent $script:RunStamp
         $n = 1
         while (Test-Path -LiteralPath $candidate) {
@@ -261,9 +290,26 @@ function Get-PlannedCreate([bool]$IsDirectory) {
     return 'copy'
 }
 
+function Get-Destination([string]$Rel) {
+    if ($Rel.StartsWith('skills/')) { return (Join-Path $SkillsTarget $Rel.Substring(7)) }
+    return (Join-Path $Target $Rel)
+}
+
+function Test-LinkedAncestor([string]$Path) {
+    while ($Path) {
+        if (Test-IsLink $Path) { return $true }
+        $Path = Split-Path -Parent $Path
+    }
+    return $false
+}
+
 function Sync-ManagedItem([string]$Rel) {
     $src = Join-Path $Payload $Rel
-    $dst = Join-Path $Target $Rel
+    $dst = Get-Destination $Rel
+    if ($Rel -eq 'CLAUDE.md' -and (Test-Path -LiteralPath (Join-Path $Payload 'AGENTS.md') -PathType Leaf)) {
+        $src = Join-Path $Payload 'AGENTS.md'
+    }
+    if (Test-LinkedAncestor (Split-Path -Parent $dst)) { Add-Result 'failed' $Rel 'linked parent'; return }
     $isDir = Test-Path -LiteralPath $src -PathType Container
 
     if ($null -eq (Get-Attributes $dst)) {
@@ -311,13 +357,16 @@ function Remove-OrphanLinks {
     foreach ($name in $TopFiles) { $candidates.Add($name) }
     foreach ($dir in $ItemDirs) {
         $full = Join-Path $Target $dir
+        if ($dir -eq "skills") { $full = $SkillsTarget }
+        if (Test-LinkedAncestor $full) { continue }
         if (-not (Test-Path -LiteralPath $full -PathType Container)) { continue }
         foreach ($entry in [IO.Directory]::GetFileSystemEntries($full)) {
             $candidates.Add("$dir/" + [IO.Path]::GetFileName($entry))
         }
     }
     foreach ($rel in $candidates) {
-        $path = Join-Path $Target $rel
+        if ($Excluded -contains [IO.Path]::GetFileName($rel)) { continue }
+        $path = Get-Destination $rel
         if (-not (Test-IsLink $path)) { continue }
         $link = Get-LinkInfo $path
         if (-not $link -or -not $link.Target) { continue }
@@ -344,7 +393,9 @@ if (-not (Test-Path -LiteralPath $Payload -PathType Container)) {
 }
 
 Write-Host "Repository: $RepoRoot"
+Write-Host "Agent:      $Tool"
 Write-Host "Target:     $Target"
+Write-Host "Skills:     $SkillsTarget"
 if ($DryRun) { Write-Host 'Dry run: nothing will be changed.' }
 
 $script:RunStamp = Get-Date -Format 'yyyyMMdd-HHmmss'
@@ -355,14 +406,142 @@ if (-not $script:CanSymlink) {
     Write-Warning 'Symbolic links cannot be created here; falling back to junctions (directories) and copies (files).'
 }
 
+if ((Test-LinkedAncestor $Target) -or ($Tool -eq "Codex" -and (Test-LinkedAncestor $SkillsTarget))) { throw "Linked target directory." }
 if (-not $DryRun -and -not (Test-Path -LiteralPath $Target -PathType Container)) {
     [void][IO.Directory]::CreateDirectory($Target)
 }
 
-foreach ($rel in (Get-ManagedItems)) {
-    Sync-ManagedItem $rel
+function Get-CodexConfigUpdate([string]$Text) {
+    # Track quoted strings and bracket nesting before recognizing assignments.
+    $lines = [regex]::Split($Text, '(?<=\n)')
+    $stack = New-Object 'System.Collections.Generic.Stack[char]'
+    $quote = ''
+    $top = $true
+    $keyIndex = -1
+    $tableIndex = -1
+    $keyPattern = '(?:model_reasoning_effort|"model_reasoning_effort"|''model_reasoning_effort'')'
+    $eol = "`n"
+    if ($Text -match '\r\n') { $eol = "`r`n" }
+    for ($i = 0; $i -lt $lines.Length; $i++) {
+        $line = $lines[$i].TrimEnd("`r", "`n")
+        if (-not $quote -and $stack.Count -eq 0) {
+            if ($line -match '^[ \t]*\[') {
+                if ($tableIndex -lt 0) { $tableIndex = $i }
+                $top = $false
+                if ($line -cmatch "^[ \t]*\[\[?[ \t]*$keyPattern([ \t]|\.|\])") { throw 'Managed TOML key is a table.' }
+            } elseif ($top -and $line -cmatch "^[ \t]*$keyPattern[ \t]*[=.]") {
+                if ($keyIndex -ge 0) { throw 'Duplicate managed TOML key.' }
+                $keyIndex = $i
+                $match = [regex]::Match($lines[$i], ('^([ \t]*' + $keyPattern + '[ \t]*=[ \t]*)("[^"\\\r\n]*"|''[^''\r\n]*'')([ \t]*(?:#[^\r\n]*)?(?:\r?\n)?\z)'))
+                if (-not $match.Success) { throw 'Unsupported managed TOML value.' }
+                if ($match.Groups[2].Value.Trim('"', "'") -cne 'high') {
+                    $lines[$i] = $match.Groups[1].Value + '"high"' + $match.Groups[3].Value
+                }
+            } elseif ($top -and $line -match '^\s*"([^"\\]|\\.)*\\([^"\\]|\\.)*"\s*[=.]') {
+                throw 'Unsupported escaped top-level TOML key.'
+            }
+        }
+        for ($j = 0; $j -lt $line.Length; $j++) {
+            $ch = $line[$j]
+            $triple = $j + 2 -lt $line.Length -and $ch -eq $line[$j+1] -and $ch -eq $line[$j+2]
+            if ($quote) {
+                if ($quote[0] -eq '"' -and $ch -eq '\') { $j++; continue }
+                if ($ch -eq $quote[0]) {
+                    if ($quote.Length -eq 1) { $quote = '' }
+                    elseif ($triple) {
+                        $j += 2
+                        while ($j + 1 -lt $line.Length -and $line[$j+1] -eq $ch) { $j++ }
+                        $quote = ''
+                    }
+                }
+                continue
+            }
+            if ($ch -eq '#') { break }
+            if ($ch -eq '"' -or $ch -eq "'") {
+                $quote = [string]$ch
+                if ($triple) { $quote *= 3; $j += 2 }
+            } elseif ($ch -eq '[' -or $ch -eq '{') {
+                $stack.Push($ch)
+            } elseif ($ch -eq ']' -or $ch -eq '}') {
+                if (-not $stack.Count) { throw 'Unbalanced TOML structure.' }
+                $open = $stack.Pop()
+                if (($ch -eq ']' -and $open -ne '[') -or ($ch -eq '}' -and $open -ne '{')) {
+                    throw 'Unbalanced TOML structure.'
+                }
+            }
+        }
+        if ($quote.Length -eq 1) { throw 'Unclosed TOML string.' }
+    }
+    if ($quote -or $stack.Count) { throw 'Incomplete TOML structure.' }
+    if ($keyIndex -ge 0) { return ($lines -join '') }
+    $entry = 'model_reasoning_effort = "high"' + $eol
+    if ($tableIndex -ge 0) {
+        $lines[$tableIndex] = $entry + $lines[$tableIndex]
+        return ($lines -join '')
+    }
+    if ($Text -and -not $Text.EndsWith("`n")) { $Text += $eol }
+    return ($Text + $entry)
 }
-Remove-OrphanLinks
+
+function Sync-CodexConfig {
+    $path = Join-Path $Target 'config.toml'
+    $scratch = $null
+    try {
+        $attributes = Get-Attributes $path
+        $existing = $null -ne $attributes
+        if ($existing -and ($attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint))) {
+            throw 'Expected a regular config.toml.'
+        }
+        $encoding = [Text.UTF8Encoding]::new($false, $true)
+        $before = [byte[]]@()
+        if ($existing) { $before = [IO.File]::ReadAllBytes($path) }
+        $original = $encoding.GetString($before)
+        if ($original.StartsWith([string][char]0xFEFF, [StringComparison]::Ordinal)) { throw 'Unsupported config.toml encoding.' }
+        $desired = Get-CodexConfigUpdate $original
+        if ($desired -ceq $original) { Add-Result 'unchanged' 'config.toml'; return }
+        if ($DryRun) { Add-Result 'would-update' 'config.toml' 'managed reasoning effort'; return }
+        $scratch = Join-Path $Target ('.agent-settings-' + [guid]::NewGuid().ToString('N'))
+        $stream = [IO.File]::Open($scratch, [IO.FileMode]::CreateNew)
+        try {
+            $bytes = $encoding.GetBytes($desired)
+            $stream.Write($bytes, 0, $bytes.Length)
+            $stream.Flush($true)
+        } finally { $stream.Dispose() }
+
+        if ($Faults -contains 'failcreate:config.toml') { throw 'Injected config replacement failure.' }
+        if ($existing) {
+            $backup = Join-Path (Get-BackupRoot) 'config.toml'
+            if (Test-IsLink $path) { throw 'Config path changed during installation.' }
+            $current = [IO.File]::ReadAllBytes($path)
+            if ([Convert]::ToBase64String($current) -cne [Convert]::ToBase64String($before)) {
+                throw 'Config content changed during installation.'
+            }
+            [IO.File]::Replace($scratch, $path, $backup)
+        } else {
+            [IO.File]::Move($scratch, $path)
+        }
+        Add-Result 'updated' 'config.toml' 'managed reasoning effort'
+    } catch {
+        Add-Result 'failed' 'config.toml' 'Could not safely update Codex settings.'
+    } finally {
+        if ($scratch) { [IO.File]::Delete($scratch) }
+    }
+}
+
+if ($Tool -eq 'Codex') {
+    if (Test-Path -LiteralPath (Join-Path $Target 'AGENTS.override.md')) {
+        Write-Host 'Note: Codex may load AGENTS.override.md before AGENTS.md.'
+    }
+    Sync-CodexConfig
+    Write-Host 'Claude-specific settings and output styles use Codex equivalents; Claude-only directories are skipped.'
+}
+
+if (-not @($Results | Where-Object { $_.Status -eq 'failed' }).Count) {
+    foreach ($rel in (Get-ManagedItems)) {
+        Sync-ManagedItem $rel
+    }
+    Remove-OrphanLinks
+}
 
 # ---------------------------------------------------------------------------
 # Summary

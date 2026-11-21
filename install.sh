@@ -1,22 +1,5 @@
 #!/usr/bin/env bash
-# Apply this repository's global/ payload to the Claude Code config directory.
-#
-# Each managed item (top-level CLAUDE.md and settings.json, and every entry
-# directly under skills/, agents/, commands/, output-styles/, hooks/) is
-# symlinked into the target directory so that 'git pull' updates it in place.
-# If symbolic links cannot be created, items are copied instead.
-#
-# Usage:
-#   bash install.sh [--target <dir>] [--dry-run]
-#
-# Test only:
-#   CLAUDE_SETTINGS_TEST_FAULTS  comma-separated fault injections
-#     nosymlink              treat symbolic link creation as failed
-#     failcreate:<relpath>   fail creating the new item for <relpath>
-#
-# Compatible with bash 3.2 (macOS default) and POSIX/GNU/BSD/busybox tools:
-# no associative arrays, no mapfile, no 'readlink -f'.
-
+# Apply agent-settings with bash 3.2 and system utilities.
 set -u
 
 # ---------------------------------------------------------------------------
@@ -24,13 +7,19 @@ set -u
 # ---------------------------------------------------------------------------
 
 usage() {
-    echo "Usage: bash install.sh [--target <dir>] [--dry-run]"
+    echo "Usage: bash install.sh [--tool claude|codex] [--target <dir>] [--skills-target <dir>] [--dry-run]"
 }
 
 target=""
+tool=""
+skills_target=""
 dry_run=0
 while [ $# -gt 0 ]; do
     case "$1" in
+        --tool) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; tool="$2"; shift 2 ;;
+        --tool=*) tool="${1#--tool=}"; shift ;;
+        --skills-target) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; skills_target="$2"; shift 2 ;;
+        --skills-target=*) skills_target="${1#--skills-target=}"; shift ;;
         --target) [ $# -ge 2 ] || { usage >&2; exit 2; }; target="$2"; shift 2 ;;
         --target=*) target="${1#--target=}"; shift ;;
         --dry-run) dry_run=1; shift ;;
@@ -39,23 +28,83 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-repo_root="$(cd "$(dirname "$0")" && pwd -P)"
+if [ -z "$tool" ]; then
+    if [ ! -t 0 ]; then
+        echo "Specify --tool claude or --tool codex in non-interactive mode." >&2
+        exit 2
+    fi
+    while :; do
+        printf 'Apply settings to [1] Claude Code, [2] Codex, or [q] Cancel: ' >&2
+        IFS= read -r choice || exit 0
+        case "$choice" in
+            1|claude) tool=claude; break ;;
+            2|codex) tool=codex; break ;;
+            ''|q|Q) exit 0 ;;
+            *) echo "Choose 1, 2, or q." >&2 ;;
+        esac
+    done
+fi
+
+repo_root="$(cd "$(dirname "$0")" && pwd -P)" || exit 1
 payload="$repo_root/global"
 top_files="CLAUDE.md settings.json"
 item_dirs="skills agents commands output-styles hooks"
 
-if [ -z "$target" ]; then
-    target="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
-fi
-case "$target" in
-    /*) ;;
-    *) target="$PWD/$target" ;;
+case "$tool" in
+    claude)
+        if [ -n "$skills_target" ]; then echo "--skills-target requires Codex." >&2; exit 2; fi
+        target="${target:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}}"
+        ;;
+    codex)
+        if [ -n "$target" ]; then skills_target="${skills_target:-$target/skills}"; fi
+        target="${target:-${CODEX_HOME:-$HOME/.codex}}"
+        skills_target="${skills_target:-$HOME/.agents/skills}"
+        top_files="AGENTS.md"
+        item_dirs="skills"
+        ;;
+    *) usage >&2; exit 2 ;;
 esac
-if [ -d "$target" ]; then
-    target="$(cd "$target" && pwd -P)"
+
+# Resolve existing ancestors physically, retaining missing suffixes for dry-run.
+normalize_target() {
+    local path="$1" base parent
+    case "$path" in /*) ;; *) path="$PWD/$path" ;; esac
+    while [ "$path" != / ] && [ "${path%/}" != "$path" ]; do path="${path%/}"; done
+    [ ! -L "$path" ] || return 1
+    if [ -d "$path" ]; then (cd "$path" && pwd -P); return; fi
+    [ ! -e "$path" ] || return 1
+    base="${path##*/}"
+    parent="$(normalize_target "${path%/*}/")" || return 1
+    case "$base" in .) printf '%s\n' "$parent" ;; ..) dirname "$parent" ;; *) printf '%s/%s\n' "${parent%/}" "$base" ;; esac
+}
+
+target="$(normalize_target "$target")" || { echo "Invalid or linked settings directory." >&2; exit 2; }
+if [ "$tool" = codex ]; then
+    skills_target="$(normalize_target "$skills_target")" || { echo "Invalid or linked skills directory." >&2; exit 2; }
+else
+    skills_target="$target/skills"
 fi
 
-faults="${CLAUDE_SETTINGS_TEST_FAULTS:-}"
+overlaps() {
+    case "$1/" in "$2/"*) return 0 ;; esac
+    case "$2/" in "$1/"*) return 0 ;; esac
+    return 1
+}
+
+if [ "$target" = / ] || [ "$skills_target" = / ] ||
+    overlaps "$target" "$repo_root" || overlaps "$skills_target" "$repo_root"; then
+    # A test target may be inside the checkout, but never inside the payload
+    # or an ancestor of the checkout.
+    case "$repo_root/" in "$target/"*|"$skills_target/"*) echo "Unsafe target directory." >&2; exit 2 ;; esac
+    if overlaps "$target" "$payload" || overlaps "$skills_target" "$payload"; then
+        echo "Target overlaps the payload." >&2; exit 2
+    fi
+fi
+if [ "$tool" = codex ] && [ "$skills_target" != "$target/skills" ] && overlaps "$target" "$skills_target"; then
+    echo "Settings and skills directories overlap." >&2; exit 2
+fi
+
+faults="${AGENT_SETTINGS_TEST_FAULTS-${AGENT_CONFIG_TEST_FAULTS-${CLAUDE_SETTINGS_TEST_FAULTS:-}}}"
 has_fault() {
     case ",$faults," in
         *",$1,"*) return 0 ;;
@@ -66,12 +115,12 @@ has_fault() {
 # Never managed even if present in the payload: credentials and machine-local files.
 is_excluded() {
     case "$1" in
-        .credentials.json|settings.local.json) return 0 ;;
+        .credentials.json|settings.local.json|auth.json) return 0 ;;
     esac
     return 1
 }
 
-work_dir="$(mktemp -d "${TMPDIR:-/tmp}/claude-settings-run.XXXXXX")" || { echo "Cannot create a temporary directory." >&2; exit 1; }
+work_dir="$(mktemp -d "${TMPDIR:-/tmp}/agent-settings-run.XXXXXX")" || { echo "Cannot create a temporary directory." >&2; exit 1; }
 trap 'rm -rf "$work_dir"' EXIT
 results_file="$work_dir/results"
 : > "$results_file"
@@ -158,10 +207,11 @@ backup_root=""
 run_stamp="$(date +%Y%m%d-%H%M%S)"
 get_backup_root() {
     if [ -z "$backup_root" ]; then
-        candidate="$target/claude-settings-backups/$run_stamp"
+        if [ -L "$target/agent-settings-backups" ]; then return 1; fi
+        candidate="$target/agent-settings-backups/$run_stamp"
         n=1
         while exists_any "$candidate"; do
-            candidate="$target/claude-settings-backups/$run_stamp-$n"
+            candidate="$target/agent-settings-backups/$run_stamp-$n"
             n=$((n + 1))
         done
         mkdir -p "$candidate" || return 1
@@ -192,10 +242,19 @@ update_item() {
     fi
 }
 
+destination_for() {
+    case "$1" in
+        skills/*) printf '%s/%s\n' "$skills_target" "${1#skills/}" ;;
+        *) printf '%s/%s\n' "$target" "$1" ;;
+    esac
+}
+
 sync_item() {
     rel="$1"
     src="$payload/$rel"
-    dst="$target/$rel"
+    dst="$(destination_for "$rel")"
+    if [ "$rel" = CLAUDE.md ] && [ -f "$payload/AGENTS.md" ]; then src="$payload/AGENTS.md"; fi
+    if [ -L "$(dirname "$dst")" ]; then add_result failed "$rel" "linked parent"; return; fi
     if ! exists_any "$dst"; then
         if [ "$dry_run" -eq 1 ]; then add_result "would-$(planned_create)" "$rel"; return; fi
         if create_item "$rel" "$src" "$dst"; then
@@ -220,6 +279,7 @@ sync_item() {
 # Print managed item paths (relative to the payload), one per line.
 list_items() {
     for name in $top_files; do
+        if [ "$name" = CLAUDE.md ] && [ -f "$payload/AGENTS.md" ]; then printf '%s\n' "$name"; continue; fi
         exists_any "$payload/$name" && printf '%s\n' "$name"
     done
     for dir in $item_dirs; do
@@ -241,14 +301,17 @@ list_items() {
 remove_orphans() {
     for name in $top_files; do printf '%s\n' "$name"; done > "$work_dir/candidates"
     for dir in $item_dirs; do
-        [ -d "$target/$dir" ] || continue
-        for entry in "$target/$dir"/* "$target/$dir"/.[!.]* "$target/$dir"/..?*; do
+        scan_dir="$target/$dir"
+        [ "$dir" != skills ] || scan_dir="$skills_target"
+        [ -d "$scan_dir" ] && [ ! -L "$scan_dir" ] || continue
+        for entry in "$scan_dir"/* "$scan_dir"/.[!.]* "$scan_dir"/..?*; do
             exists_any "$entry" || continue
             printf '%s\n' "$dir/$(basename "$entry")"
         done
     done >> "$work_dir/candidates"
     while IFS= read -r rel; do
-        path="$target/$rel"
+        path="$(destination_for "$rel")"
+        is_excluded "${rel##*/}" && continue
         [ -L "$path" ] || continue
         link_target="$(readlink "$path")"
         case "$link_target" in
@@ -275,7 +338,9 @@ if [ ! -d "$payload" ]; then
 fi
 
 echo "Repository: $repo_root"
+echo "Agent:      $tool"
 echo "Target:     $target"
+echo "Skills:     $skills_target"
 [ "$dry_run" -eq 1 ] && echo "Dry run: nothing will be changed."
 if [ "$can_symlink" -eq 0 ]; then
     echo "WARNING: Symbolic links cannot be created here; falling back to copies." >&2
@@ -286,11 +351,59 @@ if [ "$dry_run" -eq 0 ] && [ ! -d "$target" ]; then
     target="$(cd "$target" && pwd -P)"
 fi
 
-list_items > "$work_dir/items"
-while IFS= read -r rel; do
-    sync_item "$rel"
-done < "$work_dir/items"
-remove_orphans
+sync_codex_config() {
+    local config="$target/config.toml" snapshot="$work_dir/config-before"
+    local desired="$work_dir/config-after" existing=0 final_lf=0 pending backup
+    if [ -L "$config" ] || { exists_any "$config" && [ ! -f "$config" ]; }; then
+        add_result failed config.toml "expected a regular file"; return
+    fi
+    if [ -f "$config" ]; then
+        cp -p "$config" "$snapshot" 2>/dev/null || { add_result failed config.toml "could not read settings"; return; }
+        existing=1
+    else
+        : > "$snapshot"
+    fi
+    if [ "$(tail -c 1 "$snapshot" | od -An -tu1 | tr -d '[:space:]')" = 10 ]; then final_lf=1; fi
+    if ! LC_ALL=C awk -v final_lf="$final_lf" -f "$repo_root/scripts/update-codex-config.awk" "$snapshot" > "$desired"; then
+        add_result failed config.toml "unsupported or ambiguous TOML structure"; return
+    fi
+    if [ "$existing" -eq 1 ] && cmp -s "$snapshot" "$desired"; then add_result unchanged config.toml; return; fi
+    if [ "$dry_run" -eq 1 ]; then add_result would-update config.toml "managed reasoning effort"; return; fi
+
+    pending="$(mktemp "$target/.agent-settings.XXXXXX")" || { add_result failed config.toml "temporary file failed"; return; }
+    # The temporary file is private. Keep its permissions on replacement.
+    if ! cat "$desired" > "$pending"; then
+        rm -f -- "$pending"; add_result failed config.toml "could not prepare update"; return
+    fi
+    if [ "$existing" -eq 1 ]; then
+        if ! get_backup_root; then rm -f -- "$pending"; add_result failed config.toml "could not create backup"; return; fi
+        backup="$backup_root/config.toml"
+        if ! cp -p "$snapshot" "$backup"; then rm -f -- "$pending"; add_result failed config.toml "could not back up settings"; return; fi
+    fi
+    if has_fault failcreate:config.toml || [ -L "$config" ] ||
+        { [ "$existing" -eq 1 ] && ! cmp -s "$config" "$snapshot"; } ||
+        { [ "$existing" -eq 0 ] && exists_any "$config"; } ||
+        ! mv -f -- "$pending" "$config"; then
+        rm -f -- "$pending"
+        add_result failed config.toml "could not install settings safely"
+        return
+    fi
+    add_result updated config.toml "managed reasoning effort"
+}
+
+if [ "$tool" = codex ]; then
+    if exists_any "$target/AGENTS.override.md"; then echo "Note: Codex may load AGENTS.override.md before AGENTS.md."; fi
+    sync_codex_config
+    echo "Claude-specific settings and output styles use Codex equivalents; Claude-only directories are skipped."
+fi
+
+if ! grep -qx failed "$results_file"; then
+    list_items > "$work_dir/items"
+    while IFS= read -r rel; do
+        sync_item "$rel"
+    done < "$work_dir/items"
+    remove_orphans
+fi
 
 # ---------------------------------------------------------------------------
 # Summary
