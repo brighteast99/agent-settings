@@ -7,13 +7,15 @@ set -u
 # ---------------------------------------------------------------------------
 
 usage() {
-    echo "Usage: bash install.sh [--tool claude|codex] [--target <dir>] [--skills-target <dir>] [--dry-run]"
+    echo "Usage: bash install.sh [--tool claude|codex] [--target <dir>] [--skills-target <dir>] [--dry-run] [--enable-auto-sync]"
 }
 
 target=""
 tool=""
 skills_target=""
 dry_run=0
+enable_auto_sync=0
+register_auto_sync=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --tool) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; tool="$2"; shift 2 ;;
@@ -23,6 +25,8 @@ while [ $# -gt 0 ]; do
         --target) [ $# -ge 2 ] || { usage >&2; exit 2; }; target="$2"; shift 2 ;;
         --target=*) target="${1#--target=}"; shift ;;
         --dry-run) dry_run=1; shift ;;
+        --enable-auto-sync) enable_auto_sync=1; shift ;;
+        --register-auto-sync) register_auto_sync=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) echo "Unknown argument: $1" >&2; usage >&2; exit 2 ;;
     esac
@@ -102,6 +106,16 @@ if [ "$target" = / ] || [ "$skills_target" = / ] ||
 fi
 if [ "$tool" = codex ] && [ "$skills_target" != "$target/skills" ] && overlaps "$target" "$skills_target"; then
     echo "Settings and skills directories overlap." >&2; exit 2
+fi
+
+register_install() {
+    bash "$repo_root/scripts/auto-sync.sh" register "$tool" "$target" "$skills_target"
+}
+
+if [ "$register_auto_sync" -eq 1 ]; then
+    if [ "$dry_run" -eq 1 ]; then exit 0; fi
+    register_install
+    exit $?
 fi
 
 faults="${AGENT_SETTINGS_TEST_FAULTS-${AGENT_CONFIG_TEST_FAULTS-${CLAUDE_SETTINGS_TEST_FAULTS:-}}}"
@@ -435,5 +449,11 @@ fi
 
 if grep -qx failed "$results_file"; then
     exit 1
+fi
+if [ "$enable_auto_sync" -eq 1 ] && [ "$dry_run" -eq 0 ]; then
+    if ! register_install; then
+        echo "Installation succeeded, but auto-sync registration failed." >&2
+        exit 1
+    fi
 fi
 exit 0

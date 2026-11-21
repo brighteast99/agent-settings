@@ -365,6 +365,13 @@ scenario AC-12 t_ac12
 scenario AC-13 t_ac13
 scenario AC-14 t_ac14
 
+t_auto_sync() {
+    out=$(bash "$repo_root/tests/install/auto-sync.sh" 2>&1)
+    check "auto-sync integration checks" equals "$?" 0
+}
+
+scenario auto-sync t_auto_sync
+
 echo ""
 nfail=0
 for _ in $failed_names; do nfail=$((nfail + 1)); done

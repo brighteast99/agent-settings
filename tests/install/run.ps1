@@ -437,6 +437,11 @@ Invoke-Scenario 'Codex config failure preserves original and separate skills roo
 }
 
 # ---------------------------------------------------------------------------
+Invoke-Scenario 'auto-sync' {
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'auto-sync.ps1')
+    Assert-That ($LASTEXITCODE -eq 0) 'Auto-sync integration checks failed.'
+}
+
 # Report
 # ---------------------------------------------------------------------------
 

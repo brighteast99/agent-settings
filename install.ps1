@@ -4,7 +4,9 @@ param(
     [ValidateSet('Claude', 'Codex')][string]$Tool,
     [string]$Target,
     [string]$SkillsTarget,
-    [switch]$DryRun
+    [switch]$DryRun,
+    [switch]$EnableAutoSync,
+    [Parameter(DontShow = $true)][switch]$RegisterAutoSync
 )
 
 Set-StrictMode -Version 2
@@ -71,6 +73,15 @@ foreach ($root in $Target, $SkillsTarget) {
 if ($Tool -eq 'Codex' -and $SkillsTarget -ne (Join-Path $Target 'skills') -and
     ((Test-UnderPath $Target $SkillsTarget) -or (Test-UnderPath $SkillsTarget $Target))) {
     throw 'Settings and skills directories overlap.'
+}
+
+function Register-Install {
+    & (Join-Path $RepoRoot 'scripts/auto-sync.ps1') -Action Register -Tool $Tool -Target $Target -SkillsTarget $SkillsTarget
+}
+
+if ($RegisterAutoSync) {
+    if (-not $DryRun) { Register-Install }
+    exit 0
 }
 
 $Faults = @()
@@ -574,4 +585,11 @@ if ($script:CopiedAny -or ($DryRun -and @($Results | Where-Object { $_.Status -e
 }
 
 if (@($Results | Where-Object { $_.Status -eq 'failed' }).Count -gt 0) { exit 1 }
+if ($EnableAutoSync -and -not $DryRun) {
+    try { Register-Install }
+    catch {
+        [Console]::Error.WriteLine("Installation succeeded, but auto-sync registration failed: $($_.Exception.Message)")
+        exit 1
+    }
+}
 exit 0
