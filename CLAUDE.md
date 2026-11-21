@@ -21,7 +21,7 @@ THIRD_PARTY_NOTICES.md  외부 저작물의 출처, 커밋, 라이선스, 수정
 
 ## SDD
 
-이 레포의 기능 작업은 `sdd` 스킬의 절차(change → plan → tasks → 구현)를 따릅니다. 문서 위치는 기능 spec이 `specs/<기능>/spec.md`, 변경 기록이 `changes/NNN-<slug>/`이며, 스킬의 기본값과 같습니다. 변경은 `<type>/NNN-<slug>` 브랜치에서 진행하고 squash merge로 main에 반영합니다.
+이 레포의 기능 작업은 `sdd` 스킬의 절차(spec → clarify → plan → tasks → analyze → implement)를 따릅니다. 문서 위치는 기능 spec이 `specs/<기능>/spec.md`, 변경 기록이 `changes/NNN-<slug>/`이며, 스킬의 기본값과 같습니다. 변경은 `<type>/NNN-<slug>` 브랜치에서 진행하고 squash merge로 main에 반영합니다.
 
 - **반영과 push**: 이 레포에서는 PR을 쓰지 않습니다. 변경이 끝나면 로컬에서 main에 squash merge하고, main만 push합니다. 변경 브랜치는 push하지 않습니다.
 
@@ -33,8 +33,11 @@ THIRD_PARTY_NOTICES.md  외부 저작물의 출처, 커밋, 라이선스, 수정
 
 - **SDD로 진행하는 변경**: 스킬의 절차, 규칙, 판단 기준, 산출물 형식이 바뀌는 변경입니다.
 - **바로 수정하는 변경**: 의미가 바뀌지 않는 문구 수정, 오타 수정, 서식 정리입니다. 애매하면 SDD로 진행합니다.
-- **규칙 버전 고정**: `sdd` 스킬을 수정하는 변경은, 그 변경을 시작할 때 커밋되어 있던 `sdd` 스킬의 규칙으로 처음부터 끝까지 진행합니다. 새 규칙은 그 변경이 `done`이 된 뒤부터 적용합니다.
-- **수용 기준 검증**: 스킬의 AC는 "어떤 상황에서 Claude가 어떻게 행동해야 하는가"의 형태로 씁니다. 검증할 때는 변경된 스킬만 읽은 서브에이전트에게 그 상황을 주고, 실제 행동이 AC와 일치하는지 확인합니다. `sdd` 스킬의 예제 프로젝트는 `tests/sdd/make-fixture.sh`로 만듭니다.
+- **worktree에서 작업**: `sdd` 스킬을 수정하는 변경은 `.claude/worktrees/NNN-<slug>`의 git worktree에서 진행하고, 메인 체크아웃은 항상 main에 둡니다. 설치된 스킬은 메인 체크아웃을 가리키는 링크이므로, 이렇게 해야 다른 세션이 고치는 중인 스킬을 읽지 않습니다.
+- **규칙 버전 고정**: `sdd` 스킬을 수정하는 변경은 처음부터 끝까지 **main에 있는 `sdd` 스킬**의 규칙으로 진행합니다. worktree의 스킬 파일이 아니라 `/sdd`나 `git show main:global/skills/sdd/SKILL.md`로 읽은 내용을 따릅니다. 하위 스킬과 템플릿도 같습니다. 새 규칙은 그 변경이 main에 반영된 뒤부터 적용합니다.
+- **worktree의 설치 스크립트**: worktree에서는 실제 `~/.claude`를 대상으로 설치 스크립트를 실행하지 않습니다. 링크가 worktree를 가리키게 되어, worktree를 지우면 모두 끊어집니다. 실제 설치는 메인 체크아웃에서만 합니다.
+- **반영과 정리**: 메인 체크아웃에서 squash merge하고 main을 push한 뒤, `git worktree remove`로 worktree를 지우고 변경 브랜치를 삭제합니다. 스킬이 추가되거나 삭제되었으면 메인 체크아웃에서 설치 스크립트를 다시 실행해야 합니다.
+- **수용 기준 검증**: 스킬의 AC는 "어떤 상황에서 Claude가 어떻게 행동해야 하는가"의 형태로 씁니다. 검증할 때는 변경된 스킬(worktree의 파일)만 읽은 서브에이전트에게 그 상황을 주고, 실제 행동이 AC와 일치하는지 확인합니다. `sdd` 스킬의 예제 프로젝트는 `tests/sdd/make-fixture.sh`로 만듭니다.
 
 ## 제약
 

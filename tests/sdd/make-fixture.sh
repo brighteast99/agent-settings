@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # Build a throwaway git repo from the SDD skill test fixture.
 #
-# Usage: make-fixture.sh <dest> [in-progress|ready-to-finish]
+# Usage: make-fixture.sh <dest> [overlay]
 #
-# <dest> must not exist. With an overlay name, the overlay is committed on the
+# For the available overlay names, see the overlay-* directories beside this file. With an overlay name, the overlay is committed on the
 # branch feat/002-backup-retention, which is left checked out.
+# <dest> must not exist.
 # This script only writes under <dest>; it never touches ~/.claude.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
-dest="${1:?usage: make-fixture.sh <dest> [in-progress|ready-to-finish]}"
+dest="${1:?usage: make-fixture.sh <dest> [overlay]}"
 overlay="${2:-}"
 branch="feat/002-backup-retention"
 

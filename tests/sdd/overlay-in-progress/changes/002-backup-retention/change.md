@@ -2,6 +2,7 @@
 id: 002
 status: approved   # draft | approved | done
 specs: [backup]
+clarify: approved
 ---
 
 # 002: 백업을 하나만 유지
@@ -24,6 +25,10 @@ specs: [backup]
 ## 범위에서 제외하는 것
 
 - FR-3(오래된 백업 정리)의 문구 정리. FR-1과 겹치는 부분은 별도 변경에서 다룹니다.
+
+## clarify
+
+모호한 점이 없었습니다.
 
 ## 의사결정
 

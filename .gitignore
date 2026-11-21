@@ -5,6 +5,9 @@ settings.local.json
 .env
 .env.*
 
+# Git worktrees for isolated changes
+.claude/worktrees/
+
 # Python artifacts from bundled skill scripts
 __pycache__/
 *.pyc
