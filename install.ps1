@@ -101,6 +101,10 @@ try {
     Add-Type -Namespace AgentSettings -Name Native -MemberDefinition @'
 [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
 public static extern bool CreateSymbolicLink(string lpSymlinkFileName, string lpTargetFileName, int dwFlags);
+[DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+public static extern bool MoveFileEx(string existingFileName, string newFileName, int flags);
+[DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+public static extern bool CreateDirectory(string pathName, IntPtr securityAttributes);
 '@
     $NativeAvailable = $true
 } catch {
@@ -539,19 +543,56 @@ function Sync-CodexConfig {
     }
 }
 
-if ($Tool -eq 'Codex') {
-    if (Test-Path -LiteralPath (Join-Path $Target 'AGENTS.override.md')) {
-        Write-Host 'Note: Codex may load AGENTS.override.md before AGENTS.md.'
+$installLock = $null
+try {
+    if (-not $DryRun) {
+        $lockPath = Join-Path $Target '.agent-settings-install.lock'
+        if ($NativeAvailable) {
+            if (-not [AgentSettings.Native]::CreateDirectory($lockPath, [IntPtr]::Zero)) {
+                throw 'Settings target is busy or unavailable. Retry when the active install finishes.'
+            }
+        } else {
+            try { $null = New-Item -Path $lockPath -ItemType Directory -ErrorAction Stop }
+            catch { throw 'Settings target is busy or unavailable. Retry when the active install finishes.' }
+        }
+        $installLock = $lockPath
     }
-    Sync-CodexConfig
-    Write-Host 'Claude-specific settings and output styles use Codex equivalents; Claude-only directories are skipped.'
-}
+    $harnessLib = Join-Path $Payload 'harness/lib'
+    $harnessInstaller = Join-Path $harnessLib 'install-hooks.ps1'
+    $manifestPath = Join-Path $Payload ('harness/' + $Tool.ToLowerInvariant() + '.windows.json')
+    $hasHarnessInput = ($null -ne (Get-Attributes $manifestPath)) -or
+        ($null -ne (Get-Attributes (Join-Path $Target '.agent-settings-harness.json'))) -or
+        ($null -ne (Get-Attributes (Join-Path $Target '.agent-settings-harness-pending.json')))
+    if ($hasHarnessInput) {
+        if (-not $NativeAvailable) { throw 'Native atomic file replacement is unavailable for harness settings.' }
+        foreach ($path in $harnessLib, (Split-Path -Parent $harnessLib), $harnessInstaller,
+            (Join-Path $harnessLib 'json.ps1'), (Join-Path $harnessLib 'merge.ps1')) {
+            if (Test-IsLink $path) { throw 'Linked harness library path.' }
+        }
+        . (Join-Path $harnessLib 'json.ps1')
+        . (Join-Path $harnessLib 'merge.ps1')
+        . $harnessInstaller
+        $hasHarness = Sync-Harness
+        if ($Tool -eq 'Claude' -and $hasHarness) { $TopFiles = @('CLAUDE.md') }
+    }
+    if ($Tool -eq 'Codex') {
+        if (Test-Path -LiteralPath (Join-Path $Target 'AGENTS.override.md')) {
+            Write-Host 'Note: Codex may load AGENTS.override.md before AGENTS.md.'
+        }
+        Sync-CodexConfig
+        Write-Host 'Claude-specific settings and output styles use Codex equivalents; Claude-only directories are skipped.'
+    }
 
-if (-not @($Results | Where-Object { $_.Status -eq 'failed' }).Count) {
-    foreach ($rel in (Get-ManagedItems)) {
-        Sync-ManagedItem $rel
+    if (-not @($Results | Where-Object { $_.Status -eq 'failed' }).Count) {
+        foreach ($rel in (Get-ManagedItems)) {
+            Sync-ManagedItem $rel
+        }
+        Remove-OrphanLinks
     }
-    Remove-OrphanLinks
+} catch {
+    Add-Result failed harness $_.Exception.Message
+} finally {
+    if ($installLock) { [IO.Directory]::Delete($installLock) }
 }
 
 # ---------------------------------------------------------------------------

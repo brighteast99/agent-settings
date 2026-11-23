@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "SessionEnd": [],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {"type": "prompt", "prompt": "fixture"},
+          {"type": "command", "command": "../outside.EXT"},
+          {"type": "command", "command": "missing.EXT"},
+          {"type": "command", "command": "sample.EXT", "async": true}
+        ]
+      }
+    ]
+  }
+}

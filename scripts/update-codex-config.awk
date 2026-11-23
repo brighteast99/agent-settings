@@ -62,11 +62,13 @@ function emit(s, sep) { printf "%s%s", s, sep }
 }
 END {
     if (bad || depth || quote!="") exit 2
-    pos=first_table ? first_table : NR+1
-    if (!key && pos==NR+1 && NR && !final_lf) records[NR]=records[NR] eol
-    for (i=1; i<=NR; i++) {
-        if (!key && i==pos) emit("model_reasoning_effort = \"high\"" eol,"\n")
-        emit(records[i], (i<NR || final_lf || (!key && pos==NR+1)) ? "\n" : "")
+    if (!inspect_only) {
+        pos=first_table ? first_table : NR+1
+        if (!key && pos==NR+1 && NR && !final_lf) records[NR]=records[NR] eol
+        for (i=1; i<=NR; i++) {
+            if (!key && i==pos) emit("model_reasoning_effort = \"high\"" eol,"\n")
+            emit(records[i], (i<NR || final_lf || (!key && pos==NR+1)) ? "\n" : "")
+        }
+        if (!key && pos==NR+1) emit("model_reasoning_effort = \"high\"" eol,"\n")
     }
-    if (!key && pos==NR+1) emit("model_reasoning_effort = \"high\"" eol,"\n")
 }

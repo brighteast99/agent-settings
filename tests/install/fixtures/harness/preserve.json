@@ -1,0 +1,6 @@
+{
+  "\u0068ooks": {},
+  "Arbitrary": {"Name":"first","name":"second","children":[null,true,{"escaped":"\n\uD55C"}]},
+  "arbitrary": 9007199254740993,
+  "modelSettings": {"personal-model":{"effortLevel":"low"}}
+}

@@ -442,6 +442,11 @@ Invoke-Scenario 'auto-sync' {
     Assert-That ($LASTEXITCODE -eq 0) 'Auto-sync integration checks failed.'
 }
 
+Invoke-Scenario 'harness' {
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'harness.ps1')
+    Assert-That ($LASTEXITCODE -eq 0) 'Harness installation checks failed.'
+}
+
 # Report
 # ---------------------------------------------------------------------------
 

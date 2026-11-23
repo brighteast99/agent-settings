@@ -1,0 +1,9 @@
+model_reasoning_effort = "high"
+
+[[hooks.Stop]]
+[[hooks.Stop.hooks]]
+type = "command"
+command = "echo inline"
+
+[hooks.state."fixture:stop:0:0"]
+trusted_hash = "sha256:fixture"

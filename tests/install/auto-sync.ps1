@@ -104,6 +104,25 @@ try {
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $install -Tool Codex -Target $codex -SkillsTarget $skills
     Assert-Test ($LASTEXITCODE -eq 0 -and (Test-Path (Join-Path $skills 'manual/SKILL.md'))) 'Manual fallback did not install the new skill.'
 
+    $harness = Join-Path $remote 'global/harness'
+    [void][IO.Directory]::CreateDirectory((Join-Path $harness 'scripts'))
+    Copy-Item -LiteralPath (Join-Path $sourceRoot 'global/harness/lib') -Destination (Join-Path $harness 'lib') -Recurse
+    [IO.File]::WriteAllText((Join-Path $harness 'scripts/probe.ps1'), 'Write-Output "hook fixture"')
+    $manifest = Join-Path $harness 'codex.windows.json'
+    [IO.File]::WriteAllText($manifest, '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"probe.ps1"}]}]}}')
+    $null = Run-Git -C $remote add global/harness
+    $null = Run-Git -C $remote commit -qm add-harness
+    $out = Run-Git -C $repo pull --ff-only
+    Assert-Test ($out -match 'auto-sync: installing codex') "The deployed hook did not run for a harness change. $out"
+    $hookScript = Join-Path $codex 'hooks/agent-settings/probe.ps1'
+    Assert-Test ((Test-Path -LiteralPath $hookScript) -and (Test-Path (Join-Path $codex 'hooks.json'))) 'Auto-sync did not install the Codex hook.'
+    Assert-Test ((Get-Content -Raw (Join-Path $target 'settings.json')).Trim() -eq '{}') 'Auto-sync changed Claude settings without a Claude hook declaration.'
+    [IO.File]::WriteAllText($manifest, '{"hooks":{}}')
+    $null = Run-Git -C $remote add global/harness/codex.windows.json
+    $null = Run-Git -C $remote commit -qm remove-harness
+    $null = Run-Git -C $repo pull --ff-only
+    Assert-Test (-not (Test-Path -LiteralPath $hookScript)) 'Auto-sync did not remove the managed Codex hook script.'
+
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $manage Disable -Tool Codex
     Assert-Test ($LASTEXITCODE -eq 0 -and (Test-Path (Join-Path $repo '.git/hooks/post-commit'))) 'Other tool lost its hook.'
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $manage Disable -Tool Claude

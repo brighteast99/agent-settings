@@ -135,7 +135,13 @@ is_excluded() {
 }
 
 work_dir="$(mktemp -d "${TMPDIR:-/tmp}/agent-settings-run.XXXXXX")" || { echo "Cannot create a temporary directory." >&2; exit 1; }
-trap 'rm -rf "$work_dir"' EXIT
+settings_lock=""
+cleanup_install() {
+    if [ -n "$settings_lock" ]; then rmdir -- "$settings_lock"; fi
+    rm -rf "$work_dir"
+}
+trap cleanup_install EXIT
+trap 'exit 1' HUP INT TERM
 results_file="$work_dir/results"
 : > "$results_file"
 
@@ -365,6 +371,14 @@ if [ "$dry_run" -eq 0 ] && [ ! -d "$target" ]; then
     target="$(cd "$target" && pwd -P)"
 fi
 
+if [ "$dry_run" -eq 0 ]; then
+    if ! mkdir -- "$target/.agent-settings-install.lock" 2>/dev/null; then
+        echo "Settings target is busy or unavailable. Retry when the active install finishes." >&2
+        exit 1
+    fi
+    settings_lock="$target/.agent-settings-install.lock"
+fi
+
 sync_codex_config() {
     local config="$target/config.toml" snapshot="$work_dir/config-before"
     local desired="$work_dir/config-after" existing=0 final_lf=0 pending backup
@@ -404,6 +418,17 @@ sync_codex_config() {
     fi
     add_result updated config.toml "managed reasoning effort"
 }
+
+harness_library="$payload/harness/lib/install-hooks.sh"
+if [ -f "$harness_library" ] && [ ! -L "$harness_library" ]; then
+    if [ -L "$payload/harness" ] || [ -L "$payload/harness/lib" ]; then
+        echo "Harness library directory is linked." >&2
+        exit 1
+    fi
+    . "$harness_library"
+    if ! sync_harness; then exit 1; fi
+    if [ "$tool" = claude ] && [ "$harness_active" -eq 1 ]; then top_files="CLAUDE.md"; fi
+fi
 
 if [ "$tool" = codex ]; then
     if exists_any "$target/AGENTS.override.md"; then echo "Note: Codex may load AGENTS.override.md before AGENTS.md."; fi
@@ -449,6 +474,10 @@ fi
 
 if grep -qx failed "$results_file"; then
     exit 1
+fi
+if [ -n "$settings_lock" ]; then
+    rmdir -- "$settings_lock" || exit 1
+    settings_lock=""
 fi
 if [ "$enable_auto_sync" -eq 1 ] && [ "$dry_run" -eq 0 ]; then
     if ! register_install; then

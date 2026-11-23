@@ -262,11 +262,12 @@ t_ac14() {
     printf '{ }\n' > "$tgt/settings.json"
     printf 'payload secret' > "$global/skills/.credentials.json"
     sum="$(cksum < "$tgt/.credentials.json")"
-    sleep 1; : > "$base/ref"; sleep 1
+    touch -t 200001010000 "$tgt/.credentials.json" "$base/ref"
     run_install ""
     check "exit code should be 0 (was $code)" equals "$code" 0
     check "credentials content must not change" equals "$(cksum < "$tgt/.credentials.json")" "$sum"
     check "credentials file must not be modified" equals "$(find "$tgt/.credentials.json" -newer "$base/ref")" ""
+    check "credentials timestamp must not move backwards" equals "$(find "$base/ref" -newer "$tgt/.credentials.json")" ""
     check "output must not contain the credentials content" out_lacks "$secret"
     check "backups must not contain a credentials file" equals "$(find "$tgt" -path '*agent-settings-backups*' -name '.credentials.json' 2> /dev/null)" ""
     check "credentials file in the payload must not be applied" not_exists "$tgt/skills/.credentials.json"
@@ -371,6 +372,13 @@ t_auto_sync() {
 }
 
 scenario auto-sync t_auto_sync
+
+t_harness() {
+    out=$(bash "$repo_root/tests/install/harness.sh" 2>&1)
+    check "harness installation checks" equals "$?" 0
+}
+
+scenario harness t_harness
 
 echo ""
 nfail=0

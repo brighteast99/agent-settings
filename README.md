@@ -51,6 +51,33 @@ bash install.sh --tool codex --enable-auto-sync
 
 설치가 중단되어 경로에 `.agent-settings-auto-sync.lock` 디렉터리가 남아 있다면, 다른 자동 설치가 실행 중인지 확인한 뒤 남은 빈 잠금 디렉터리만 제거하고 수동 설치를 실행합니다. 레포에 대한 잠금이 남았다는 메시지가 계속 표시되면 Git 관리 디렉터리의 `agent-settings-auto-sync/busy`에도 같은 절차를 적용합니다.
 
+## 전역 하네스 훅
+
+Claude Code와 Codex에 `SessionStart`, `PreToolUse`, `PostToolUse`, `Stop`의 사용자 명령 훅을 추가할 수 있습니다. `Stop`은 세션을 닫는 시점이 아니라 현재 응답을 끝내려는 시점입니다.
+
+- `global/harness/`에 도구와 운영체제에 맞는 선언 파일을 둡니다. 이름은 `claude.windows.json`, `claude.unix.json`, `codex.windows.json`, `codex.unix.json`입니다.
+- 선언은 대상 도구의 `hooks` JSON 형식을 사용합니다. 명령의 `command`에는 `global/harness/scripts/` 바로 아래에 있는 실행 파일 이름을 적습니다. Windows는 `.ps1`, macOS와 Linux는 `.sh`를 사용합니다. 스크립트의 입력과 출력 형식은 각 도구의 훅 계약을 따릅니다. [Claude Code 훅](https://code.claude.com/docs/en/hooks) · [Codex 훅](https://learn.chatgpt.com/docs/hooks)
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "session-start.sh" }] }
+    ]
+  }
+}
+```
+
+설치기는 Claude Code의 사용자 `settings.json` 또는 Codex의 사용자 `hooks.json`에 선언을 적용합니다. 기존 훅과 개인 설정을 보존하며, 기존 Claude Code 설정 링크가 있다면 훅을 설치할 때 개인 설정 파일로 전환합니다. Codex의 `config.toml`에도 같은 이벤트의 인라인 훅이 있어 둘을 안전하게 구분할 수 없으면 사유를 표시합니다. 서로 다른 이벤트가 두 형식에 선언된 경우 Codex가 시작할 때 두 형식이 함께 로드된다는 경고를 표시할 수 있습니다.
+
+Codex에서 신규·변경 훅을 실행하려면 CLI의 `/hooks` 또는 데스크톱 앱의 훅 검토 화면에서 신뢰를 승인합니다. 아직 승인되지 않은 훅은 검사나 차단을 수행하지 않습니다. 링크된 스크립트가 먼저 바뀌어 예전에 승인한 명령의 해시와 다르면 그 스크립트는 실행하지 않으며, 이미 승인된 `PreToolUse` 명령은 해당 도구 호출을 막고 재설치와 재검토를 안내합니다.
+
+Codex의 `PreToolUse`는 도구 실행 전에 검증 결과를 받아야 하므로 동기 명령 훅만 등록합니다.
+
+관리 선언을 제거할 때도 개인 훅이 같은 스크립트를 참조하면 실행 파일을 남깁니다. Codex 인라인 훅이 있으면 해당 선언의 실행 파일 의존성을 확인하기 어려우므로 설치된 스크립트를 보존합니다.
+
+수동 설치와 자동 갱신이 같은 설정 홈을 사용하면 한 번에 하나만 쓸 수 있습니다. 설치가 중단됐으면 같은 대상으로 다시 실행해 작업 기록을 복구합니다. 비정상 종료로 `.agent-settings-install.lock`이 남아 실행이 막힐 때는 해당 설정 홈에 설치가 진행 중인지 확인하고 빈 잠금 디렉터리만 제거한 다음 다시 실행합니다. 설정 충돌이 표시되면 해당 개인 훅과 레포 선언을 확인한 뒤 재실행합니다.
+
 ## 적용하는 설정
 
 - 공통 스킬과 한국어 작성 지침은 `global/`에서 관리합니다. 루트 `AGENTS.md`는 이 레포의 개발 지침입니다.
