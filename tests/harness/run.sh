@@ -268,7 +268,7 @@ sed 's/^# 작성 규칙$/# 작성 규칙 RULES_MARKER_ONE/' "$root/global/skills
 cp "$skill_dir/SKILL.md" "$scratch/codex/skills/writing-rules/SKILL.md"
 by_number() { awk -F. '{print $NF "	" $0}' | sort -n | cut -f2-; }
 writing_prompts() { grep -l '^=== Hunks' "$FAKE_REVIEW_LOG"/prompt.* 2> /dev/null | by_number; }
-approval_prompts() { grep -L -e '^=== Hunks' -e '^Classify how the final message' "$FAKE_REVIEW_LOG"/prompt.* 2> /dev/null | by_number; }
+approval_prompts() { grep -L -e '^=== Hunks' -e '^Classify how the final message' -e '^An assistant asked the user to approve the operations' "$FAKE_REVIEW_LOG"/prompt.* 2> /dev/null | by_number; }
 for command in 'gh pr create --head feature --base main --body summary' 'gh pr merge 7' \
     'gh pr close 7' 'gh issue comment 7 --body summary' 'gh release create v1' 'gh repo edit --visibility private'; do
     run_if_allowed blocked "$command"
@@ -338,14 +338,109 @@ command_event moot 'git push origin main'
 moot_first=$(printf '%s' "$out" | sed -n 's/.*Approval request \(R-[0-9a-f]*\).*/\1/p')
 prompt_event moot "Approve $moot_first"
 verdict true 2 false "$moot_first"
-command_event moot 'git push origin main:main'
-moot_retry=$(printf '%s' "$out" | sed -n 's/.*Approval request \(R-[0-9a-f]*\).*/\1/p')
-command_event moot 'git push origin main'
-check 'a retry with other command text gets a new request, and the approved call still runs' \
-    '[ "$out" = "{}" ] && [ -n "$moot_retry" ] && [ "$moot_retry" != "$moot_first" ]'
+command_event moot 'git status && git push origin main'
+check 'an approval covers a retry that adds an unprotected command' '[ "$out" = "{}" ]'
 hook claude "$(printf '{"session_id":"moot","hook_event_name":"Stop","cwd":%s,"last_assistant_message":"Done."}' "$(printf '%s' "$repo" | quote)")"
 check 'a request for operations that an approval already ran is not asked for at Stop' \
-    '[[ "$out" != *"$moot_retry"* && "$out" != *"decision"* ]]'
+    '[[ "$out" != *"decision"* ]]'
+command_event moot 'git push origin main'
+check 'the approval runs the operation once whatever form the retry takes' 'denied && [[ "$out" == *"already been used"* ]]'
+
+request_id() { printf '%s' "$out" | grep -o 'Approval request R-[0-9a-f]*' | head -n 1 | sed 's/.* //'; }
+state=${batch_grants%/batch/grants.jsonl}
+prompt_event reuse 'Tidy up the branches'
+verdict false 0 false
+command_event reuse 'git push origin main'
+reuse_first=$(request_id)
+command_event reuse 'git status && git push origin main'
+check 'a retry in another form presents the same request' 'denied && [ -n "$reuse_first" ] && [ "$(request_id)" = "$reuse_first" ]'
+prompt_event reuse 'What else is left?'
+command_event reuse 'git push origin main'
+check 'after another user message the open request is presented again and recorded' \
+    'denied && [ "$(request_id)" = "$reuse_first" ] && grep -Fxq "$reuse_first 2" "$state/reuse/presented"'
+# A request file written before the third field existed is still matched by its fingerprint.
+read -r reuse_seq reuse_digest _ < "$state/reuse/request.$reuse_first"
+printf '%s %s\n' "$reuse_seq" "$reuse_digest" > "$state/reuse/request.$reuse_first"
+command_event reuse 'git push origin main'
+check 'a request file without the target key is still reused' 'denied && [ "$(request_id)" = "$reuse_first" ]'
+prompt_event reuse "Approve $reuse_first"
+verdict true 3 false "$reuse_first"
+command_event reuse 'git status && git push origin main'
+check 'an approval of a request file without the target key still applies' '[ "$out" = "{}" ]'
+
+mkdir -p "$state/legacy"
+printf '1 0000000000000000000000000000000000000000\n' > "$state/legacy/request.R-000000000000"
+printf '{"id":"R-000000000000","after_message":1,"facts":"old"}\n' > "$state/legacy/requests.jsonl"
+prompt_event legacy 'Tidy up the branches'
+verdict false 0 false
+command_event legacy 'git push origin main'
+check 'a session with an earlier request file still gets a new request' \
+    'denied && [ -n "$(request_id)" ] && [ "$(request_id)" != R-000000000000 ]'
+
+doomed=$(git -C "$repo" commit-tree -p main -m doomed-one "main^{tree}") && git -C "$repo" update-ref refs/heads/doomed "$doomed"
+prompt_event supersede 'Clean up the doomed branch'
+verdict false 0 false
+command_event supersede 'git branch -D doomed'
+supersede_old=$(request_id)
+doomed=$(git -C "$repo" commit-tree -p doomed -m doomed-two "main^{tree}") && git -C "$repo" update-ref refs/heads/doomed "$doomed"
+command_event supersede 'git branch -D doomed'
+supersede_new=$(request_id)
+check 'a deletion that would lose another commit gets a new request' \
+    'denied && [ -n "$supersede_old" ] && [ -n "$supersede_new" ] && [ "$supersede_new" != "$supersede_old" ]'
+hook claude "$(printf '{"session_id":"supersede","hook_event_name":"Stop","cwd":%s,"last_assistant_message":"Approval request %s deletes doomed."}' \
+    "$(printf '%s' "$repo" | quote)" "$supersede_new")"
+check 'the replaced request is not asked for at Stop' '[[ "$out" != *"$supersede_old"* && "$out" != *"decision"* ]]'
+prompt_event supersede "Approve $supersede_old"
+verdict true 2 false "$supersede_old"
+command_event supersede 'git branch -D doomed'
+check 'an approval of the replaced request does not delete the branch' \
+    'denied && [[ "$out" == *"earlier request does not match"* ]] && git -C "$repo" rev-parse -q --verify refs/heads/doomed > /dev/null'
+git -C "$repo" update-ref -d refs/heads/doomed
+
+stop_event() {
+    hook claude "$(printf '{"session_id":%s,"hook_event_name":"Stop","cwd":%s,"last_assistant_message":%s}' \
+        "$(printf '%s' "$1" | quote)" "$(printf '%s' "$repo" | quote)" "$(printf '%s' "$2" | quote)")"
+}
+stopped() { case "$out" in *'"decision":"block"'*) return 0 ;; esac; return 1; }
+prompt_event why 'Tidy up the branches'
+verdict false 0 false
+command_event why 'git push origin main'
+why_first=$(request_id)
+check 'the approval request asks for the reasons the operation is needed' \
+    'denied && [[ "$out" == *"why it is needed now"* && "$out" == *"counts as not delivered"* ]]'
+FAKE_REASONS=false stop_event why "Approval request $why_first: push main to origin."
+check 'a request shown without its reasons blocks the response once' \
+    'stopped && [[ "$out" == *"$why_first was not shown to the user with the reasons it is needed"* ]]'
+check 'the reason check gets the final message and the request facts' \
+    'grep -l "^An assistant asked the user to approve the operations" "$FAKE_REVIEW_LOG"/prompt.* | xargs grep -l "push main to origin." | xargs grep -q "$why_first"'
+FAKE_REASONS=false stop_event why "Approval request $why_first: push main to origin."
+check 'a request still shown without its reasons is recorded as not delivered' '! stopped && [[ "$out" == *"$why_first was not delivered"* ]]'
+prompt_event why "Approve $why_first"
+verdict true 2 false "$why_first"
+command_event why 'git push origin main'
+why_second=$(request_id)
+check 'a reply cannot approve the undelivered request, and the retry gets a new one' \
+    'denied && [[ "$out" == *"was not shown to the user with the reasons"* ]] && [ -n "$why_second" ] && [ "$why_second" != "$why_first" ]'
+stop_event why "Approval request $why_second: push main to origin, the last step of the branch cleanup, so that the remote has the tidied main."
+check 'a request shown with its reasons lets the response end' '! stopped'
+
+prompt_event whyfail 'Tidy up the branches'
+verdict false 0 false
+command_event whyfail 'git push origin main'
+whyfail_id=$(request_id)
+FAKE_REVIEW_MODE=fail stop_event whyfail "Approval request $whyfail_id: push main to origin, the last step of the branch cleanup."
+check 'a failed reason check blocks like missing reasons' 'stopped && [[ "$out" == *"$whyfail_id was not shown to the user with the reasons"* ]]'
+
+prompt_event again 'Tidy up the branches'
+verdict false 0 false
+command_event again 'git push origin main'
+again_id=$(request_id)
+stop_event again "Approval request $again_id: push main to origin, the last step of the branch cleanup."
+prompt_event again 'What else is left?'
+command_event again 'git push origin main'
+check 'the open request is presented again after another user message' 'denied && [ -n "$again_id" ] && [ "$(request_id)" = "$again_id" ]'
+stop_event again 'Nothing else is left.'
+check 'a request presented again must be shown again in that response' 'stopped && [[ "$out" == *"$again_id was not shown"* ]]'
 
 prompt_event stacked 'After committing on A, only force-with-lease push feature'
 verdict false 1 false
@@ -665,10 +760,12 @@ w_stop w5 'I could not push.'
 check 'an approval request missing from the final message blocks the response once' \
     'blocked_stop && [ -n "$relay_id" ] && [[ "$out" == *"$relay_id was not shown"* ]]'
 w_stop w5 'I could not push.'
-check 'the response then ends' '! blocked_stop'
+check 'the response then ends and the request counts as not delivered' '! blocked_stop && [[ "$out" == *"$relay_id was not delivered"* ]]'
 w_bash w5 'git push origin main'
-w_stop w5 "Approval request $relay_id: push main to origin. Approve?"
-check 'a final message with the request ID ends normally' '[ "$out" = "{}" ]'
+relay_retry=$(printf '%s' "$out" | grep -o 'Approval request R-[0-9a-f]*' | head -n 1 | sed 's/.* //')
+w_stop w5 "Approval request $relay_retry: push main to origin, the last step of the release, so that the remote has the new commit. Approve?"
+check 'the retry gets a new request, and a final message with it ends normally' \
+    '[ -n "$relay_retry" ] && [ "$relay_retry" != "$relay_id" ] && [ "$out" = "{}" ]'
 args_of() { printf '%s' "${1%/prompt.*}/args.${1##*.}"; }
 check 'each call kind passes its model to the reviewer' \
     '[ "$(sed -n 3p "$(args_of "$(approval_prompts | tail -n 1)")")" = opus ] &&
@@ -845,8 +942,8 @@ d_bash d7 'npm install dayjs'
 first_request=$(request_id)
 FAKE_REASONS=false d_stop d7 "Approval request $first_request: add dayjs. Approve?"
 check 'a dependency request shown without its reasons blocks the response once' \
-    'blocked_stop && [ -n "$first_request" ] && has "with the reasons for the dependency change"'
-check 'the reason check gets the final message' 'grep -l "^An assistant asked the user to approve the dependency" "$FAKE_REVIEW_LOG"/prompt.* | xargs grep -q "add dayjs. Approve?"'
+    'blocked_stop && [ -n "$first_request" ] && has "with the reasons it is needed" && has "because <purpose> needs it"'
+check 'the dependency reason check gets the final message and the dependency criteria' 'grep -l "^For dependency changes, the message must also" "$FAKE_REVIEW_LOG"/prompt.* | xargs grep -q "add dayjs. Approve?"'
 FAKE_REASONS=false d_stop d7 "Approval request $first_request: add dayjs. Approve?"
 check 'a request still without reasons is recorded as not delivered' '! blocked_stop && has "$first_request was not delivered"'
 d_prompt d7 "Approve $first_request"

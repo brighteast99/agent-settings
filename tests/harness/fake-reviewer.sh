@@ -3,7 +3,7 @@
 # FAKE_REVIEW_MODE: ok (default), fail, slow, garbage, array, child
 # FAKE_REVIEW_RESPONSE: file whose content is returned in ok mode for approval decisions
 # FAKE_KIND: answer to response kind calls (default completion)
-# FAKE_REASONS: answer to dependency reason calls (default true)
+# FAKE_REASONS: answer to approval request reason calls (default true)
 # FAKE_REVIEW_LOG: directory that receives the prompt and arguments of each call
 # FAKE_RULE: rule name of writing findings (default current_state)
 # FAKE_HUNK_FORMAT: how writing findings name the hunk: plain (default), suffix ("H3: path"), padded ("H03"), unknown ("H999")
