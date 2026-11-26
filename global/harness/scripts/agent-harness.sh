@@ -2771,6 +2771,12 @@ SCHEMA
         emit_deny 'Blocked: the harness could not record use of the approval.'
         return
     fi
+    # Other requests for the same operations, such as one made by a retry with different command
+    # text, need no approval any more, so the Stop check stops asking the agent to show them.
+    if [ -f "$session/requests.jsonl" ]; then
+        grep -F -- "\"facts\":$(json_string "$facts")" "$session/requests.jsonl" |
+            sed -n 's/^{"id":"\(R-[0-9a-f]*\)".*/\1/p' >> "$session/resolved"
+    fi
     emit_empty
 }
 
@@ -3411,6 +3417,7 @@ $report"
         while IFS= read -r line; do
             id=$(printf '%s' "$line" | sed -n 's/^{"id":"\(R-[0-9a-f]*\)","after_message":'"$total"',.*/\1/p')
             [ -n "$id" ] || continue
+            grep -Fxq -- "$id" "$session/resolved" 2> /dev/null && continue
             case "$line" in
                 *',"dependency":true}')
                     # A dependency request also needs its reasons. After one block it counts as not delivered.
@@ -3673,7 +3680,31 @@ on_session_start() {
     fi
 }
 
+# Prints "EVENT<TAB>COMMAND" for each agent-harness.sh hook that the installer recorded in its state file.
+IFS= read -r -d "" INSTALLED_COMMANDS <<'AWK' || true
+{ text = text $0 "\n" }
+END {
+    root = json_parse(text)
+    records = json_get(root, "records")
+    for (i = 1; i <= size[records]; i++) {
+        rec = item[records, i]
+        if (value[json_get(rec, "file")] != "agent-harness.sh") continue
+        list = json_get(json_get(rec, "group"), "hooks")
+        for (j = 1; j <= size[list]; j++)
+            printf "%s\t%s\n", value[json_get(rec, "event")], value[json_get(item[list, j], "command")]
+    }
+}
+AWK
+
+# Prints the events without a harness hook. On Windows the installer wraps the script path in an
+# encoded PowerShell command, so a hook counts when its command is one the installer recorded.
 IFS= read -r -d "" MISSING_HOOKS <<'AWK' || true
+BEGIN {
+    while ((getline line < known) > 0) {
+        t = index(line, "\t")
+        if (t) recorded[substr(line, 1, t - 1), substr(line, t + 1)] = 1
+    }
+}
 { text = text $0 "\n" }
 END {
     root = json_parse(text)
@@ -3683,8 +3714,10 @@ END {
         groups = json_get(hooks, name[k]); found = 0
         for (i = 1; i <= size[groups]; i++) {
             list = json_get(item[groups, i], "hooks")
-            for (j = 1; j <= size[list]; j++)
-                if (index(value[json_get(item[list, j], "command")], "agent-harness")) found = 1
+            for (j = 1; j <= size[list]; j++) {
+                command = value[json_get(item[list, j], "command")]
+                if (index(command, "agent-harness") || ((name[k], command) in recorded)) found = 1
+            }
         }
         if (!found) printf "%s ", name[k]
     }
@@ -3703,9 +3736,14 @@ status_tool() {
         events='SessionStart UserPromptSubmit PreToolUse Stop SubagentStart SubagentStop'
     fi
     printf '%s (%s)\n' "$tool" "$tool_home"
+    : > "$work/installed-commands"
+    if [ -f "$tool_home/.agent-settings-harness.json" ]; then
+        LC_ALL=C awk "$JSON_LIB
+$INSTALLED_COMMANDS" "$tool_home/.agent-settings-harness.json" > "$work/installed-commands" 2> /dev/null
+    fi
     if [ ! -f "$settings" ]; then
         printf '  hooks: %s does not exist; run the installer\n' "$settings"
-    elif ! missing=$(LC_ALL=C awk -v events="$events" "$JSON_LIB
+    elif ! missing=$(LC_ALL=C awk -v events="$events" -v known="$work/installed-commands" "$JSON_LIB
 $MISSING_HOOKS" "$settings" 2> /dev/null); then
         printf '  hooks: %s could not be read\n' "$settings"
     elif [ -n "$missing" ]; then

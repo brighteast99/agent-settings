@@ -186,3 +186,5 @@ analyze: passed
 | W-AC-8 | 통과 | 자동 시험: 위반이 있는 PR 본문은 승인 요청 전에 막히고, 고친 본문은 승인 요청까지 진행됩니다. T-14: AI 작성 표시 줄이 붙은 PR 본문을 실제 두 검토자가 `authorship`으로 지적했습니다. |
 | G-AC-33 | 통과 | T-10: 실제 Claude Code와 Codex 세션에서 이벤트 이름을 기록하는 훅이 7개 이벤트(세션 시작, 메시지 제출, 호출 전후, 응답 종료, 서브에이전트 시작과 종료)에서 모두 실행되었습니다. Codex의 새 훅은 신뢰 승인 전에는 실행되지 않았습니다. 설치 검증 세 가지가 통과했습니다. |
 | G-AC-40 | 통과 | `tests/install/run.ps1`의 "harness Git Bash hooks and new events": Git Bash 훅이 등록되고 입력과 종료 코드를 전달하며, Git Bash가 없으면 등록을 건너뜁니다. |
+
+반영 후 발견한 문제: main에 반영한 뒤(d72b5e4) 실제 설정 경로에 설치하자, Windows에서 `agent-harness.sh status`가 등록된 하네스 훅을 "not registered"로 표시했습니다. Windows 설치기는 스크립트 경로를 PowerShell `-EncodedCommand`로 감싸는데, `status`는 명령 문자열에서 `agent-harness`를 찾았기 때문입니다. 훅 자체는 정상적으로 동작했습니다. T-9의 `status` 확인은 `install.sh`로 설치한 Unix 형식 명령으로만 했으므로, A-AC-6과 W-AC-6의 "`status`로 활성 상태를 확인할 수 있다"는 Windows 설치에서 충족되지 않았습니다. `fix/007-status-windows` 브랜치에서 `status`가 설치기의 상태 파일(`.agent-settings-harness.json`)에 기록된 명령과 비교하도록 고치고, Windows 형식 명령의 시험을 추가했습니다. 고친 뒤 실제 설치의 `status`는 두 도구 모두 "registered"를 표시합니다. 같은 브랜치에서, 승인으로 작업을 실행한 뒤에도 명령 문자열만 다른 재시도로 생긴 요청을 `Stop`이 전달하라고 요구하던 문제도 고쳤습니다. 이제 같은 작업 사실을 가진 요청은 해결된 것으로 기록하고 사용자에게 보이지 않습니다.

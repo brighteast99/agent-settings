@@ -332,6 +332,21 @@ check 'the batch records one use of each protected action' '[ "$(wc -l < "$batch
 command_event batch 'gh pr create --repo sample/project --head feature --base main --draft --body summary'
 check 'a batch approval cannot be reused as a standalone PR approval' 'denied && [[ "$out" == *"already been used"* ]]'
 
+prompt_event moot 'Tidy up the branches'
+verdict false 0 false
+command_event moot 'git push origin main'
+moot_first=$(printf '%s' "$out" | sed -n 's/.*Approval request \(R-[0-9a-f]*\).*/\1/p')
+prompt_event moot "Approve $moot_first"
+verdict true 2 false "$moot_first"
+command_event moot 'git push origin main:main'
+moot_retry=$(printf '%s' "$out" | sed -n 's/.*Approval request \(R-[0-9a-f]*\).*/\1/p')
+command_event moot 'git push origin main'
+check 'a retry with other command text gets a new request, and the approved call still runs' \
+    '[ "$out" = "{}" ] && [ -n "$moot_retry" ] && [ "$moot_retry" != "$moot_first" ]'
+hook claude "$(printf '{"session_id":"moot","hook_event_name":"Stop","cwd":%s,"last_assistant_message":"Done."}' "$(printf '%s' "$repo" | quote)")"
+check 'a request for operations that an approval already ran is not asked for at Stop' \
+    '[[ "$out" != *"$moot_retry"* && "$out" != *"decision"* ]]'
+
 prompt_event stacked 'After committing on A, only force-with-lease push feature'
 verdict false 1 false
 command_event stacked 'git push --force-with-lease origin feature'
@@ -894,6 +909,23 @@ out=$(cd "$scratch/plain" && CLAUDE_CONFIG_DIR="$status_home" bash "$harness" st
 check 'status names a missing hook event, a missing script and a directory outside Git' \
     '[[ "$out" == *"hooks: not registered for Stop in"* && "$out" == *"agent-harness.sh is missing"* &&
        "$out" == *"is not a Git repository"* ]]'
+# The Windows installer encodes the script path into the command and records the command in its state.
+encoded='powershell.exe -NoProfile -EncodedCommand JgAgACcAQwA6AFwA; exit $LASTEXITCODE'
+entry="[{\"hooks\":[{\"type\":\"command\",\"command\":\"$encoded\"}]}]"
+printf '{"hooks":{"SessionStart":%s,"UserPromptSubmit":%s,"PreToolUse":%s,"Stop":%s}}\n' "$entry" "$entry" "$entry" "$entry" \
+    > "$status_home/settings.json"
+records=
+for event in SessionStart UserPromptSubmit PreToolUse Stop; do
+    records="$records${records:+,}{\"id\":\"$event:0\",\"event\":\"$event\",\"file\":\"agent-harness.sh\",\"digest\":\"0\",\"group\":{\"hooks\":[{\"type\":\"command\",\"command\":\"$encoded\"}]}}"
+done
+printf '{"records":[%s]}\n' "$records" > "$status_home/.agent-settings-harness.json"
+out=$(CLAUDE_CONFIG_DIR="$status_home" bash "$harness" status claude)
+check 'status counts an encoded Windows hook command that the installer recorded' \
+    '[[ "$out" == *"hooks: registered for SessionStart UserPromptSubmit PreToolUse Stop"* ]]'
+rm -f -- "$status_home/.agent-settings-harness.json"
+out=$(CLAUDE_CONFIG_DIR="$status_home" bash "$harness" status claude)
+check 'status does not count an encoded command that the installer did not record' \
+    '[[ "$out" == *"hooks: not registered for SessionStart UserPromptSubmit PreToolUse Stop in"* ]]'
 mkdir -p "$scratch/status-codex"
 printf '[hooks.state."hooks.json:session_start:0:0"]\ntrusted_hash = "x"\n' > "$scratch/status-codex/config.toml"
 out=$(CODEX_HOME="$scratch/status-codex" bash "$harness" status codex)
