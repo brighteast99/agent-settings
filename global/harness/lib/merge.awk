@@ -43,7 +43,8 @@ function make_command(script, digest, event,    path, guard, code) {
     return "bash -c " shell_quote(guard) " hook " shell_quote(path) " " shell_quote(digest) " " code
 }
 function event_supported(name) {
-    return name == "SessionStart" || name == "PreToolUse" || name == "PostToolUse" || name == "Stop"
+    return name == "SessionStart" || name == "UserPromptSubmit" || name == "PreToolUse" ||
+        name == "PostToolUse" || name == "Stop" || name == "SubagentStart" || name == "SubagentStop"
 }
 function metadata(node, name, data) { json_set(node, name, json_scalar("string", data)) }
 function empty_group(    group) {

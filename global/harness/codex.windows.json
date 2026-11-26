@@ -1,0 +1,10 @@
+{
+  "hooks": {
+    "SessionStart": [{"hooks":[{"type":"command","command":"agent-harness.sh","timeout":300}]}],
+    "UserPromptSubmit": [{"hooks":[{"type":"command","command":"agent-harness.sh","timeout":300}]}],
+    "PreToolUse": [{"matcher":"Bash|apply_patch|mcp__.*","hooks":[{"type":"command","command":"agent-harness.sh","timeout":300}]}],
+    "Stop": [{"hooks":[{"type":"command","command":"agent-harness.sh","timeout":300}]}],
+    "SubagentStart": [{"hooks":[{"type":"command","command":"agent-harness.sh","timeout":300}]}],
+    "SubagentStop": [{"hooks":[{"type":"command","command":"agent-harness.sh","timeout":300}]}]
+  }
+}

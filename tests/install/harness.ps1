@@ -150,4 +150,66 @@ try {
         throw 'Removing a managed declaration broke a personal hook that reuses its script.'
     }
     Write-Host 'PASS harness managed settings smoke test'
+
+    # Bash hooks on Windows run through Git Bash; new events are registered like the others.
+    $bashSample = Join-Path $assets 'sample.sh'
+    [IO.File]::WriteAllText($bashSample, "input=`$(cat)`nprintf 'bash:%s\n' `"`$input`"`nexit 3`n")
+    $psHandler = '[{"hooks":[{"type":"command","command":"sample.ps1"}]}]'
+    $bashDeclaration = '{"hooks":{"UserPromptSubmit":' + $psHandler + ',"SubagentStart":' + $psHandler +
+        ',"SubagentStop":' + $psHandler + ',"PreToolUse":[{"hooks":[{"type":"command","command":"sample.sh"}]}]}}'
+    foreach ($name in 'claude','codex') {
+        [IO.File]::WriteAllText((Join-Path $repo "global/harness/$name.windows.json"), $bashDeclaration)
+    }
+    foreach ($tool in 'Claude','Codex') {
+        $destination = Join-Path $temp "bash-$tool"
+        $output = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer -Tool $tool -Target $destination | Out-String
+        if ($LASTEXITCODE -ne 0 -or $output -match 'Skipping') { throw "Bash or new-event hooks were skipped for ${tool}:`n$output" }
+        $file = if ($tool -eq 'Claude') { 'settings.json' } else { 'hooks.json' }
+        $cfg = [AgentSettings.JsonReader]::Parse([IO.File]::ReadAllText((Join-Path $destination $file)))
+        foreach ($event in 'UserPromptSubmit','SubagentStart','SubagentStop') {
+            if (-not $cfg.Get('hooks').Get($event)) { throw "Missing $event hook for $tool." }
+        }
+        $command = $cfg.Get('hooks').Get('PreToolUse').Items[0].Get('hooks').Items[0].Get('command').Text
+        $ErrorActionPreference = 'Continue'
+        try {
+            $run = '{"probe":1}' | & powershell.exe -NoProfile -ExecutionPolicy Bypass -Command $command 2>&1 | Out-String
+            $code = $LASTEXITCODE
+        } finally { $ErrorActionPreference = 'Stop' }
+        if ($code -ne 3 -or $run -notmatch 'bash:\S*\{"probe":1\}') {
+            throw "Git Bash hook did not receive its input and exit code for ${tool} (exit $code):`n$run"
+        }
+        if ($tool -eq 'Claude') {
+            # Claude Code runs hook commands in Git Bash when it is installed.
+            $gitBash = Join-Path (Split-Path -Parent (Split-Path -Parent (Get-Command git.exe).Source)) 'bin\bash.exe'
+            $ErrorActionPreference = 'Continue'
+            try {
+                $run = '{"probe":1}' | & $gitBash -c $command 2>&1 | Out-String
+                $code = $LASTEXITCODE
+            } finally { $ErrorActionPreference = 'Stop' }
+            if ($code -ne 3 -or $run -notmatch 'bash:\S*\{"probe":1\}') {
+                throw "The Claude Code hook command failed in Git Bash (exit $code):`n$run"
+            }
+        }
+    }
+    [IO.File]::WriteAllText($bashSample, "printf 'changed bash\n'`n")
+    $ErrorActionPreference = 'Continue'
+    try {
+        $run = '{}' | & powershell.exe -NoProfile -ExecutionPolicy Bypass -Command $command 2>&1 | Out-String
+        $code = $LASTEXITCODE
+    } finally { $ErrorActionPreference = 'Stop' }
+    if ($code -ne 2 -or $run -match 'changed bash') { throw 'A changed Codex bash script was not blocked.' }
+    $savedPath = $env:PATH
+    try {
+        # Leave System32 on PATH so that the WSL bash.exe stays reachable by name.
+        $env:PATH = [Environment]::GetFolderPath('System') + ';' + (Split-Path -Parent (Get-Command powershell.exe).Source)
+        $destination = Join-Path $temp 'no-git-bash'
+        $output = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer -Tool Codex -Target $destination | Out-String
+        $code = $LASTEXITCODE
+    } finally { $env:PATH = $savedPath }
+    $cfg = [AgentSettings.JsonReader]::Parse([IO.File]::ReadAllText((Join-Path $destination 'hooks.json')))
+    if ($code -ne 0 -or $output -notmatch 'Skipping bash hook script in PreToolUse: Git Bash was not found' -or
+        $cfg.Get('hooks').Get('PreToolUse') -or -not $cfg.Get('hooks').Get('UserPromptSubmit')) {
+        throw 'A bash hook was registered without Git Bash.'
+    }
+    Write-Host 'PASS harness Git Bash hooks and new events'
 } finally { if ([IO.Directory]::Exists($temp)) { Clear-HarnessFixture $temp } }

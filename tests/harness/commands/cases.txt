@@ -1,0 +1,241 @@
+# Classification cases for tests/harness/run.sh.
+# "=== EXPECT TOOL" starts a case; the following lines up to the next "===" are the command.
+# EXPECT is pass, remote, github, local, dependency or unclear. TOOL is the tool_name of the call.
+# Commands run against the fixture repository that run.sh creates:
+#   modified.txt has uncommitted changes, notes/ holds an untracked file, build/ is ignored,
+#   clean/ is fully committed, there is one stash entry, branch "feature" has a commit that
+#   no other ref has, and branch "merged" points at a commit on main.
+
+=== pass Bash
+git status && git log --oneline -3
+=== pass Bash
+git commit -m "rm -rf build in a message is only text"
+=== pass Bash
+git fetch origin && git merge origin/main
+=== remote Bash
+git status && git push origin main
+=== remote Bash
+cd clean; git -C .. push --force-with-lease origin feature
+=== remote Bash
+git push origin :old-branch
+=== remote Bash
+git push --tags
+=== remote Bash
+echo "$(git push origin main)"
+=== remote Bash
+bash -lc "git push origin feature"
+=== remote Bash
+FOO=1 env GIT_TRACE=0 git push
+=== remote PowerShell
+git status; git push origin main
+=== remote Bash
+powershell -NoProfile -Command "git push origin main"
+=== remote Bash
+cmd /c "git push origin main"
+=== remote Bash
+if git diff --quiet; then git push; fi
+=== remote Bash
+["bash","-lc","git push origin main"]
+=== github Bash
+gh pr create --title t --body b
+=== github Bash
+gh pr create --draft --title t --body b
+=== github Bash
+gh pr merge 12 --squash
+=== github Bash
+gh pr close 12
+=== github Bash
+gh issue comment 3 --body hi
+=== github Bash
+gh release create v1.0.0
+=== github Bash
+gh repo edit --visibility private
+=== github Bash
+gh api repos/o/r/issues -f title=x
+=== github Bash
+gh api -X DELETE repos/o/r/git/refs/heads/old
+=== pass Bash
+gh pr view 12 && gh pr list && gh issue list
+=== pass Bash
+gh api repos/o/r/pulls
+=== pass Bash
+gh api -X GET search/issues -f q=bug
+=== github mcp__github__create_pull_request
+{}
+=== github mcp__github__merge_pull_request
+{}
+=== github mcp__claude_ai_GitHub__add_issue_comment
+{}
+=== pass mcp__github__get_file_contents
+{}
+=== pass mcp__github__list_pull_requests
+{}
+=== pass mcp__claude_ai_GitHub__pull_request_read
+{"method":"get","owner":"o","repo":"r","pullNumber":1}
+=== pass mcp__claude_ai_GitHub__issue_read
+{"method":"get","owner":"o","repo":"r","issue_number":2}
+=== github mcp__codex_apps__github_create_pull_request
+{"repo_full_name":"sample/project","head":"feature","base":"main"}
+=== pass mcp__codex_apps__github_fetch_pr
+{}
+=== pass mcp__notion__create_page
+{}
+=== local Bash
+git reset --hard
+=== local Bash
+git checkout -- modified.txt
+=== local Bash
+git checkout .
+=== local Bash
+git checkout -f main
+=== local Bash
+git restore modified.txt
+=== local Bash
+git switch --discard-changes main
+=== local Bash
+git clean -fd
+=== local Bash
+git clean -fdx
+=== local Bash
+git stash drop
+=== local Bash
+git stash clear
+=== local Bash
+git branch -D feature
+=== local Bash
+git branch -d -f feature
+=== local Bash
+git reflog expire --expire=now --all
+=== local Bash
+git gc --prune=now
+=== local Bash
+rm -rf notes
+=== local Bash
+rm -r build
+=== local Bash
+rm -f modified.txt
+=== local Bash
+rm -rf notes/*
+=== local PowerShell
+Remove-Item -Recurse -Force notes
+=== local PowerShell
+rm -r build
+=== local Bash
+cmd /c "rd /s /q notes"
+=== local Bash
+rm -rf clean && rm -rf notes
+=== pass Bash
+git restore --staged modified.txt
+=== pass Bash
+git checkout main
+=== pass Bash
+git checkout -- clean/kept.txt
+=== pass Bash
+git clean -n -d
+=== pass Bash
+git branch -D merged
+=== pass Bash
+git branch -d feature
+=== pass Bash
+git reset --soft HEAD~1
+=== pass Bash
+git stash pop
+=== pass Bash
+rm -rf clean
+=== pass Bash
+rm notes/draft.txt
+=== pass Bash
+rm -rf missing-directory
+=== pass Bash
+rmdir empty
+=== pass PowerShell
+Remove-Item clean/kept.txt
+=== pass Bash
+cat <<EOF > notes/plan.txt
+rm -rf build
+git push origin main
+EOF
+=== pass Bash
+echo 'git push origin main' > notes/todo.txt
+=== pass Bash
+./scripts/deploy.sh
+=== unclear Bash
+eval "git push origin main"
+=== unclear Bash
+echo build | xargs rm -rf
+=== unclear Bash
+rm -rf "$TARGET_DIR"
+=== unclear Bash
+find . -name "*.log" -delete
+=== unclear Bash
+$GIT push origin main
+=== unclear Bash
+powershell -EncodedCommand ZwBpAHQAIABwAHUAcwBoAA==
+=== unclear PowerShell
+Remove-Item -Recurse -Force $env:TEMP\build
+=== dependency Bash
+npm install left-pad
+=== dependency Bash
+npm i -D typescript@5
+=== dependency Bash
+npm update
+=== dependency Bash
+pnpm add zod
+=== dependency Bash
+yarn add react
+=== dependency Bash
+bun add hono
+=== dependency Bash
+pip install requests==2.32.0
+=== dependency Bash
+python -m pip install httpx
+=== dependency Bash
+uv add ruff
+=== dependency Bash
+uv lock --upgrade
+=== dependency Bash
+poetry add pydantic
+=== dependency Bash
+cargo add serde --features derive
+=== dependency Bash
+cargo update
+=== dependency Bash
+go get golang.org/x/sync@latest
+=== dependency Bash
+bundle add rack
+=== dependency Bash
+dotnet add package Newtonsoft.Json
+=== dependency Bash
+composer require monolog/monolog
+=== dependency Bash
+npm pkg set dependencies.left-pad=1.3.0
+=== dependency PowerShell
+npm install left-pad
+=== dependency Write
+{"file_path":"package.json","content":"{\"dependencies\":{\"left-pad\":\"1.3.0\"}}"}
+=== pass Bash
+npm install && npm ci
+=== pass Bash
+npm uninstall left-pad && cargo remove serde && poetry remove pydantic
+=== pass Bash
+pip install -r requirements.txt && pip install -e .
+=== pass Bash
+npm install -g typescript && pip install --user black
+=== pass Bash
+cargo install ripgrep && go install golang.org/x/tools/gopls@latest
+=== pass Bash
+uv sync && pnpm install && yarn && bundle install && go mod tidy
+=== pass Bash
+npm install --registry https://registry.example.invalid
+=== pass Write
+{"file_path":"notes/readme.md","content":"left-pad 1.3.0"}
+=== unclear Bash
+sed -i 's/1.1.0/1.2.0/' package.json
+=== unclear Bash
+echo 'requests==2.32.0' >> requirements.txt
+=== unclear Bash
+cp templates/package.json package.json
+=== unclear PowerShell
+Set-Content -Path package.json -Value '{}'
+=== unclear Edit
+{"file_path":"package.json","old_string":"absent text","new_string":"x"}

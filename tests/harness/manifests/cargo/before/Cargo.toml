@@ -1,0 +1,4 @@
+[package]
+name = "fixture"
+[dependencies]
+serde = { version = "1.0.200", features = ["derive"] }

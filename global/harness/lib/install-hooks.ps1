@@ -67,7 +67,7 @@ function Complete-HarnessTransaction($Transaction) {
         if (-not $item) { continue }
         $file = [string]$item.File
         $digest = [string]$item.Digest
-        if ($file -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*\.ps1$' -or $digest -notmatch '^[a-f0-9]{64}$') {
+        if ($file -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*\.(ps1|sh)$' -or $digest -notmatch '^[a-f0-9]{64}$') {
             throw 'Invalid hook recovery record.'
         }
         $path = Join-Path $hookDirectory $file

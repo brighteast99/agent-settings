@@ -82,10 +82,34 @@ function Get-HarnessInlineEvents([string]$Path) {
     }
 }
 
+# Hook commands must not resolve "bash" from PATH: on Windows that can be WSL.
+function Get-HarnessGitBash {
+    if (Test-Path -LiteralPath 'variable:script:harnessGitBash') { return $script:harnessGitBash }
+    $script:harnessGitBash = ''
+    $git = Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $git) { return '' }
+    $directory = & $git.Source --exec-path 2>$null
+    if ($LASTEXITCODE -ne 0 -or -not $directory) { return '' }
+    $directory = [IO.Path]::GetFullPath(([string]$directory).Trim())
+    while ($directory) {
+        $candidate = Join-Path $directory 'bin\bash.exe'
+        if ([IO.File]::Exists($candidate)) { break }
+        $parent = [IO.Path]::GetDirectoryName($directory)
+        $directory = if ($parent -and $parent -ne $directory) { $parent } else { '' }
+    }
+    $system = [Environment]::GetFolderPath('System')
+    if ($directory -and -not $candidate.StartsWith($system, [StringComparison]::OrdinalIgnoreCase)) {
+        $script:harnessGitBash = $candidate
+    }
+    return $script:harnessGitBash
+}
+
 function New-HarnessCommand([string]$Script, [string]$Digest, [string]$Event) {
     $quoted = "'" + $Script.Replace("'", "''") + "'"
+    $isBash = $Script.EndsWith('.sh', [StringComparison]::OrdinalIgnoreCase)
+    $runner = if ($isBash) { '& ' + "'" + (Get-HarnessGitBash).Replace("'", "''") + "'" } else { '&' }
     if ($Tool -eq 'Claude') {
-        $scriptText = '& ' + $quoted + '; exit $LASTEXITCODE'
+        $scriptText = $runner + ' ' + $quoted + '; exit $LASTEXITCODE'
     } else {
         $failure = if ($Event -ceq 'PreToolUse') { 2 } else { 1 }
         $scriptText = @'
@@ -93,7 +117,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $tmp = $null
 try {
-    $tmp = Join-Path ([IO.Path]::GetTempPath()) ('agent-settings-' + [Guid]::NewGuid().ToString('N') + '.ps1')
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) ('agent-settings-' + [Guid]::NewGuid().ToString('N') + 'EXTENSION')
     [IO.File]::Copy(SOURCE_PATH, $tmp)
     if ((Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash -ne 'EXPECTED_HASH') { throw 'Digest mismatch.' }
     $code = 0
@@ -103,7 +127,7 @@ try {
 }
 try {
     if ($code -eq 0) {
-        & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $tmp
+        RUN_COMMAND $tmp
         $code = $LASTEXITCODE
     }
 } finally {
@@ -111,12 +135,16 @@ try {
 }
 exit $code
 '@
-        $scriptText = $scriptText.Replace('EXPECTED_HASH', $Digest).Replace('FAILURE_CODE', [string]$failure).Replace('SOURCE_PATH', $quoted)
+        $extension = if ($isBash) { '.sh' } else { '.ps1' }
+        $run = if ($isBash) { $runner } else { '& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File' }
+        $scriptText = $scriptText.Replace('EXPECTED_HASH', $Digest).Replace('FAILURE_CODE', [string]$failure)
+        $scriptText = $scriptText.Replace('EXTENSION', $extension).Replace('RUN_COMMAND', $run).Replace('SOURCE_PATH', $quoted)
     }
     $command = 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ' +
         [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($scriptText))
-    if ($Tool -eq 'Codex') {
+    if ($Tool -eq 'Codex' -or $isBash) {
         # The outer PowerShell otherwise translates a nonzero exit code to 1.
+        # In Git Bash the empty variable makes this a plain "exit" with the last status.
         return $command + '; exit $LASTEXITCODE'
     }
     return $command
@@ -157,7 +185,7 @@ function Get-HarnessLayout($Incoming, $Current, $Previous, [string[]]$InlineEven
     if ($Incoming.Kind -ne 'object' -or $Current.Kind -ne 'object' -or $Previous.Kind -ne 'object') {
         throw 'Expected user settings, hook declarations and managed state to be objects.'
     }
-    $events = @('SessionStart', 'PreToolUse', 'PostToolUse', 'Stop')
+    $events = @('SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop', 'SubagentStart', 'SubagentStop')
     $next = [AgentSettings.JsonValue]::new('object')
     $records = [AgentSettings.JsonValue]::new('array')
     $next.Set('records', $records)
@@ -192,9 +220,13 @@ function Get-HarnessLayout($Incoming, $Current, $Previous, [string[]]$InlineEven
                         continue
                     }
                     $file = Get-HarnessString $handler 'command'
-                    if ($file -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*\.ps1$' -or
+                    if ($file -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*\.(ps1|sh)$' -or
                         $handler.Get('commandWindows') -or $handler.Get('command_windows')) {
                         Write-Host "Skipping invalid hook script in $event"
+                        continue
+                    }
+                    if ($file.EndsWith('.sh') -and -not (Get-HarnessGitBash)) {
+                        Write-Host "Skipping bash hook script in ${event}: Git Bash was not found"
                         continue
                     }
                     $sourcePath = Join-Path $hookAssets $file
@@ -234,7 +266,7 @@ function Get-HarnessLayout($Incoming, $Current, $Previous, [string[]]$InlineEven
             $event = Get-HarnessString $old 'event'
             $file = Get-HarnessString $old 'file'
             $digest = Get-HarnessString $old 'digest'
-            if ($event -cnotin $events -or $file -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*\.ps1$' -or
+            if ($event -cnotin $events -or $file -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*\.(ps1|sh)$' -or
                 $digest -notmatch '^[a-f0-9]{64}$' -or -not $seen.Add($id)) { throw 'Invalid managed hook state.' }
             if ($oldFiles.ContainsKey($file) -and $oldFiles[$file] -cne $digest) { throw 'Inconsistent managed hook state.' }
             $oldFiles[$file] = $digest

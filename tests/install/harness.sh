@@ -105,6 +105,27 @@ test "$(cat "$conflict/hooks/agent-settings/sample.sh")" = 'personal script'
 test ! -e "$conflict/hooks.json"
 echo 'PASS harness managed settings smoke test'
 
+cp "$repo/global/harness/codex.unix.json" "$scratch/manifest.saved"
+handler='[{"hooks":[{"type":"command","command":"sample.sh"}]}]'
+printf '{"hooks":{"UserPromptSubmit":%s,"SubagentStart":%s,"SubagentStop":%s}}\n' "$handler" "$handler" "$handler" \
+    > "$repo/global/harness/codex.unix.json"
+cp "$repo/global/harness/codex.unix.json" "$repo/global/harness/claude.unix.json"
+for tool in claude codex; do
+    out=$(bash "$repo/install.sh" --tool "$tool" --target "$scratch/events-$tool")
+    if printf '%s\n' "$out" | grep -q 'Skipping'; then
+        echo "New hook events were skipped for $tool." >&2
+        exit 1
+    fi
+    file=hooks.json
+    [ "$tool" = codex ] || file=settings.json
+    for event in UserPromptSubmit SubagentStart SubagentStop; do
+        grep -q "\"$event\"" "$scratch/events-$tool/$file"
+    done
+done
+cp "$scratch/manifest.saved" "$repo/global/harness/codex.unix.json"
+cp "$scratch/manifest.saved" "$repo/global/harness/claude.unix.json"
+echo 'PASS harness new hook events'
+
 command=$(LC_ALL=C awk -f "$parser" -f - "$scratch/codex own/hooks.json" <<'AWK'
 { input_text = input_text $0 "\n" }
 END {
