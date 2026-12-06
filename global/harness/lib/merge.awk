@@ -125,11 +125,10 @@ function find_group(groups, group,    n, i, slot) {
 }
 function merge_legacy_value(target, name, source,    prior,i) {
     prior = json_get(target,name)
-    if (!object(source) || !prior) {
+    if (!object(source) || !prior || !object(prior)) {
         json_set(target,name,source)
         return
     }
-    if (!object(prior)) fail("Incompatible Claude Code managed setting: " name)
     for (i = 1; i <= size[source]; i++) merge_legacy_value(prior,label[source,i],item[source,i])
 }
 function merge_declarations(target, previous,    i,id,event,groups,slot,rec,group,tool_groups,owned,prior,did_change,file) {
@@ -244,7 +243,8 @@ BEGIN {
         if (!object(base)) fail("Claude Code payload settings must be an object.")
         for (i=1; i<=size[base]; i++) {
             name = label[base,i]
-            if (name == "outputStyle" || name == "modelSettings") merge_legacy_value(cloned,name,item[base,i])
+            # Every payload key is managed except the hook declaration, which the hook records own.
+            if (name != "hooks") merge_legacy_value(cloned,name,item[base,i])
         }
     }
     if (!json_same(original,cloned)) print json_print(cloned) > "after"

@@ -105,6 +105,32 @@ test "$(cat "$conflict/hooks/agent-settings/sample.sh")" = 'personal script'
 test ! -e "$conflict/hooks.json"
 echo 'PASS harness managed settings smoke test'
 
+# Every top-level payload key except hooks is a managed key of a regular Claude Code settings file.
+cp "$repo/global/settings.json" "$scratch/payload.saved"
+printf '%s\n' '{"outputStyle":"style","attribution":{"commit":"","pr":"","sessionUrl":false},"extraText":"repo","hooks":{"Stop":[{"hooks":[{"type":"command","command":"payload-only.sh"}]}]}}' \
+    > "$repo/global/settings.json"
+keys="$scratch/claude keys"
+mkdir -p "$keys"
+printf '%s\n' '{"attribution":false,"extraText":"mine","personal":{"keep":true},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"mine.sh"}]}]}}' \
+    > "$keys/settings.json"
+cp "$keys/settings.json" "$scratch/keys.before"
+printf 'secret\n' > "$keys/.credentials.json"
+bash "$repo/install.sh" --tool claude --target "$keys" >/dev/null
+for expected in '"attribution":{"commit":"","pr":"","sessionUrl":false}' '"extraText":"repo"' '"outputStyle":"style"' \
+    '"personal":{"keep":true}' 'mine.sh'; do
+    grep -qF "$expected" "$keys/settings.json"
+done
+if grep -q 'payload-only.sh' "$keys/settings.json"; then
+    echo 'The payload hook declaration was merged as a managed key.' >&2
+    exit 1
+fi
+backup=$(find "$keys" -path '*agent-settings-backups*' -name settings.json | head -n 1)
+test -n "$backup"
+cmp "$backup" "$scratch/keys.before"
+test "$(cat "$keys/.credentials.json")" = secret
+cp "$scratch/payload.saved" "$repo/global/settings.json"
+echo 'PASS harness Claude Code managed keys'
+
 cp "$repo/global/harness/codex.unix.json" "$scratch/manifest.saved"
 handler='[{"hooks":[{"type":"command","command":"sample.sh"}]}]'
 printf '{"hooks":{"UserPromptSubmit":%s,"SubagentStart":%s,"SubagentStop":%s}}\n' "$handler" "$handler" "$handler" \

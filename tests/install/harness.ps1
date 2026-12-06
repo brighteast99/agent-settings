@@ -151,6 +151,30 @@ try {
     }
     Write-Host 'PASS harness managed settings smoke test'
 
+    # Every top-level payload key except hooks is a managed key of a regular Claude Code settings file.
+    [IO.File]::WriteAllText($repoSettings, '{"outputStyle":"style","attribution":{"commit":"","pr":"","sessionUrl":false},"extraText":"repo","hooks":{"Stop":[{"hooks":[{"type":"command","command":"payload-only.ps1"}]}]}}')
+    $keys = Join-Path $temp 'claude keys'
+    [void][IO.Directory]::CreateDirectory($keys)
+    $keySettings = Join-Path $keys 'settings.json'
+    $keysBefore = '{"attribution":false,"extraText":"mine","personal":{"keep":true},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"mine.ps1"}]}]}}'
+    [IO.File]::WriteAllText($keySettings, $keysBefore)
+    [IO.File]::WriteAllText((Join-Path $keys '.credentials.json'), 'secret')
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer -Tool Claude -Target $keys | Out-Null
+    $keysCode = $LASTEXITCODE
+    $after = [IO.File]::ReadAllText($keySettings)
+    $backup = Get-ChildItem -LiteralPath $keys -Recurse -Force -Filter 'settings.json' |
+        Where-Object { $_.FullName -like '*agent-settings-backups*' } | Select-Object -First 1
+    if ($keysCode -ne 0 -or
+        $after -notmatch '"attribution":\{"commit":"","pr":"","sessionUrl":false\}' -or
+        $after -notmatch '"extraText":"repo"' -or $after -notmatch '"outputStyle":"style"' -or
+        $after -notmatch '"personal":\{"keep":true\}' -or $after -notmatch 'mine\.ps1' -or $after -match 'payload-only' -or
+        -not $backup -or [IO.File]::ReadAllText($backup.FullName) -cne $keysBefore -or
+        [IO.File]::ReadAllText((Join-Path $keys '.credentials.json')) -cne 'secret') {
+        throw 'Claude Code managed keys were not applied from every payload key.'
+    }
+    [IO.File]::WriteAllText($repoSettings, $originalPayload)
+    Write-Host 'PASS harness Claude Code managed keys'
+
     # Bash hooks on Windows run through Git Bash; new events are registered like the others.
     $bashSample = Join-Path $assets 'sample.sh'
     [IO.File]::WriteAllText($bashSample, "input=`$(cat)`nprintf 'bash:%s\n' `"`$input`"`nexit 3`n")

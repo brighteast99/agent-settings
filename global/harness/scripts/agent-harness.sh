@@ -824,7 +824,11 @@ count_lines() {
     if [ -f "$1" ]; then wc -l < "$1" | tr -d ' '; else printf '0'; fi
 }
 
-emit_empty() { printf '{}\n'; }
+# pre_notice: a message for the user on a PreToolUse call that is not blocked.
+pre_notice=
+emit_empty() {
+    if [ -n "$pre_notice" ]; then printf '{"systemMessage":%s}\n' "$(json_string "$pre_notice")"; else printf '{}\n'; fi
+}
 
 # emit_deny REASON: blocks the tool call and tells both the agent and the user.
 # Codex shows the reason to the user itself, so a systemMessage would repeat it there.
@@ -2179,6 +2183,7 @@ on_pre_tool_use() {
         Edit|Write|MultiEdit|NotebookEdit|apply_patch) if lock_session; then note_edit_targets; fi ;;
     esac
     if [ -s "$work/commits" ]; then
+        attribution_gate || return
         if ! lock_session; then
             emit_deny "Blocked: the writing review state is unavailable or busy. Retry the commit."
             return
@@ -2962,23 +2967,37 @@ note_edit_targets() {
 
 # note_commit DIR ARGS...: records DIR FS MODE FS AMEND FS PATHS for a git commit.
 # MODE is index, all (-a), only (paths) or include (-i with paths).
+# The message that the commit would record goes to $work/commit-message.N for the Nth recorded commit.
+# A message that the harness cannot read before the commit runs adds a line to $work/commit-unchecked.
 note_commit() {
-    local dir=$1 mode=index amend=0 include=0 dashdash=0 value_next=0 a rest c joined= IFS
+    local dir=$1 mode=index amend=0 include=0 dashdash=0 value_next= a rest c joined= IFS
+    local given=0 noedit=0 unchecked= git_path
+    local message="$work/commit-message.next"
     local -a paths
     shift
     paths=()
+    : > "$message"
     for a in "$@"; do
-        if [ "$value_next" = 1 ]; then value_next=0; continue; fi
+        if [ -n "$value_next" ]; then commit_message_part "$dir" "$value_next" "$a"; value_next=; continue; fi
         if [ "$dashdash" = 1 ]; then paths+=("$a"); continue; fi
         case "$a" in
             --) dashdash=1 ;;
             --all) mode=all ;;
             --amend) amend=1 ;;
             --include) include=1 ;;
-            --dry-run) return 0 ;;
-            --pathspec-from-file|--pathspec-from-file=*) mode=all; [ "$a" != --pathspec-from-file ] || value_next=1 ;;
-            --message|--file|--reuse-message|--reedit-message|--fixup|--squash|--author|--date|--template|--cleanup|--trailer)
-                value_next=1 ;;
+            --no-edit) noedit=1 ;;
+            --dry-run) rm -f -- "$message"; return 0 ;;
+            --pathspec-from-file|--pathspec-from-file=*) mode=all; [ "$a" != --pathspec-from-file ] || value_next=skip ;;
+            --message=*) commit_message_part "$dir" m "${a#*=}" ;;
+            --file=*) commit_message_part "$dir" F "${a#*=}" ;;
+            --reuse-message=*|--reedit-message=*) commit_message_part "$dir" C "${a#*=}" ;;
+            --trailer=*) commit_message_part "$dir" m "${a#*=}" ;;
+            --fixup=*|--squash=*) given=1 ;;
+            --message|--trailer) value_next=m ;;
+            --file) value_next=F ;;
+            --reuse-message|--reedit-message) value_next=C ;;
+            --fixup|--squash) given=1; value_next=skip ;;
+            --author|--date|--template|--cleanup) value_next=skip ;;
             --*) ;;
             -?*)
                 rest=${a#-}
@@ -2988,7 +3007,10 @@ note_commit() {
                     case "$c" in
                         a) mode=all ;;
                         i) include=1 ;;
-                        m|F|C|c|t) [ -n "$rest" ] || value_next=1; rest= ;;
+                        m|F|C|c|t)
+                            case "$c" in c) c=C ;; t) c=skip ;; esac
+                            if [ -n "$rest" ]; then commit_message_part "$dir" "$c" "$rest"; else value_next=$c; fi
+                            rest= ;;
                         S|u) rest= ;;
                     esac
                 done
@@ -2996,13 +3018,113 @@ note_commit() {
             *) paths+=("$a") ;;
         esac
     done
+    if [ "$given" = 0 ]; then
+        # Without a message option git reuses the amended commit's message, the prepared merge message
+        # with --no-edit, or asks an editor for one.
+        if [ "$amend" = 1 ]; then
+            git -C "$dir" log -1 --format=%B HEAD >> "$message" 2> /dev/null ||
+                unchecked="the message of the amended commit could not be read"
+        elif [ "$noedit" = 1 ]; then
+            for a in MERGE_MSG SQUASH_MSG; do
+                git_path=$(git -C "$dir" rev-parse --git-path "$a" 2> /dev/null) || continue
+                git_path=$(resolve_path "$dir" "$git_path")
+                if [ -f "$git_path" ]; then cat -- "$git_path" >> "$message"; break; fi
+            done
+        else
+            unchecked="the message is written in an editor"
+        fi
+    fi
     if [ ${#paths[@]} -gt 0 ] && [ "$mode" != all ]; then
         if [ "$include" = 1 ]; then mode=include; else mode=only; fi
         IFS=$WS
         joined="${paths[*]}"
         unset IFS
     fi
+    mv -f -- "$message" "$work/commit-message.$(( $(count_lines "$work/commits") + 1 ))"
+    [ -z "$unchecked" ] || printf 'A commit in %s: %s.\n' "$(repo_root "$dir" || printf '%s' "$dir")" "$unchecked" >> "$work/commit-unchecked"
     printf '%s%s%s%s%s%s%s\n' "$dir" "$FS" "$mode" "$FS" "$amend" "$FS" "$joined" >> "$work/commits"
+}
+
+# commit_message_part DIR KIND VALUE: adds one message source of note_commit to its message file.
+# KIND is m (message or trailer text), F (message file), C (message of a commit) or skip.
+# It sets note_commit's given and unchecked through bash's dynamic scoping.
+commit_message_part() {
+    local dir=$1 kind=$2 value=$3 file rdir target
+    case "$kind" in
+        skip) return 0 ;;
+        m)
+            given=1
+            printf '%s\n\n' "$value" | tr '\035' '\n' >> "$message"
+            case "$value" in
+                *'$(...)'*|*'`...`'*) unchecked="part of the message comes from a command substitution" ;;
+            esac
+            ;;
+        F)
+            given=1
+            file=$(resolve_path "$dir" "$value")
+            if [ -f "$work/redirects" ]; then
+                while IFS="$FS" read -r rdir target; do
+                    [ "${target##*[/\\]}" != "${file##*/}" ] || unchecked="the same command writes $value"
+                done < "$work/redirects"
+            fi
+            if [ "$value" = - ]; then
+                unchecked="the message is read from standard input"
+            elif [ ! -f "$file" ] || [ ! -r "$file" ]; then
+                unchecked="$value cannot be read"
+            else
+                cat -- "$file" >> "$message"
+                printf '\n' >> "$message"
+            fi
+            ;;
+        C)
+            given=1
+            git -C "$dir" log -1 --format=%B "$value" -- >> "$message" 2> /dev/null ||
+                unchecked="the message of commit $value could not be read"
+            ;;
+    esac
+}
+
+# attribution_marks: prints the lines of a commit message on stdin that mark it as written by an AI tool:
+# co-author trailers of Claude Code or Codex, "Generated with/by" lines that name them, and links to
+# their sessions. A human co-author or a subject that only names the tools is not a mark.
+attribution_marks() {
+    LC_ALL=C awk '
+        function word(s, w) { return s ~ ("(^|[^a-z0-9])" w "([^a-z0-9]|$)") }
+        {
+            line = $0
+            sub(/\r$/, "", line)
+            low = tolower(line)
+            sub(/^[ \t]+/, "", low)
+            name = low
+            sub(/<.*/, "", name)
+            ai = word(name, "claude") || word(name, "codex") || word(name, "chatgpt")
+            # git commit --trailer also accepts the token=value form.
+            if ((low ~ /^co-authored-by[ \t]*[:=]/ && (ai || index(low, "noreply@anthropic.com") || index(low, "noreply@openai.com"))) ||
+                (low ~ /generated (with|by) / && (word(low, "claude") || word(low, "codex"))) ||
+                index(low, "claude.ai/code/session") || index(low, "chatgpt.com/codex/"))
+                print line
+        }'
+}
+
+# attribution_gate: blocks a commit whose message carries an AI authorship mark. It needs neither the
+# writing reviewer nor the session state, so a reviewer failure cannot skip it, and no exception applies.
+attribution_gate() {
+    local n=1 marks= found
+    while [ -f "$work/commit-message.$n" ]; do
+        found=$(attribution_marks < "$work/commit-message.$n")
+        [ -z "$found" ] || marks="$marks$found
+"
+        n=$((n + 1))
+    done
+    if [ -n "$marks" ]; then
+        emit_deny "Blocked: the commit message marks the commit as written by an AI tool. Remove these lines from the message and commit again. This check accepts no exception.
+$marks"
+        return 1
+    fi
+    if [ -s "$work/commit-unchecked" ]; then
+        pre_notice="The harness could not check the commit message for AI authorship marks. $(join_lines < "$work/commit-unchecked")"
+    fi
+    return 0
 }
 
 # commit_tree DIR MODE PATHS: the tree that the commit would record.

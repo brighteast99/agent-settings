@@ -12,7 +12,7 @@
   | 레포 내 경로 | 원본 경로 | 수정 여부 |
   | --- | --- | --- |
   | `global/output-styles/fluent-korean.md` | `plugins/fluent-korean/output-styles/fluent-korean.md` | 수정함: "추가 사항" 절 끝에 한 줄 추가 |
-  | `global/AGENTS.md` | `plugins/fluent-korean/output-styles/fluent-korean.md` | 현재 스타일 본문을 공용 지침으로 재사용하고 front matter를 제거함 |
+  | `global/AGENTS.md` | `plugins/fluent-korean/output-styles/fluent-korean.md` | 현재 스타일 본문을 공용 지침으로 재사용하고 front matter를 제거함. "출처" 절 앞에 "커밋과 PR" 절을 추가함 |
 
 ## Senior-thinking-skills
 

@@ -741,6 +741,68 @@ git -C "$nrepo" add unseen.md
 w_bash w3 "git -C $(printf '%s' "$nrepo") commit -m unseen"
 check 'a commit in a repository without a review base is reviewed against HEAD' 'denied && [[ "$out" == *"unseen.md"* ]]'
 
+# Commit messages with AI authorship marks are blocked before the writing review, with no exception.
+arepo="$scratch/attribution"
+make_repo "$arepo"
+a_bash() { w_event attr PreToolUse ",\"tool_name\":${2:-\"Bash\"},\"tool_input\":{\"command\":$(printf '%s' "$1" | quote)}" "$arepo"; }
+a_codex() {
+    hook codex "$(printf '{"session_id":"attr_codex","turn_id":"t1","hook_event_name":"PreToolUse","cwd":%s,"tool_name":"Bash","tool_input":{"command":%s}}' \
+        "$(printf '%s' "$arepo" | quote)" "$(printf '%s' "$1" | quote)")"
+}
+marked() { denied && [[ "$out" == *"marks the commit as written by an AI tool"* && "$out" == *"$1"* ]]; }
+w_prompt attr 'Commit the notes'
+printf 'Attribution note. VIOLATION\n' > "$arepo/note.md"
+git -C "$arepo" add note.md
+reviews_before=$(writing_prompts | wc -l)
+a_bash 'git commit -m "docs: add note" -m "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"'
+check 'a Claude co-author trailer in a message argument blocks the commit before the writing review' \
+    'marked "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>" && [[ "$out" == *"accepts no exception"* ]] &&
+     [ "$(writing_prompts | wc -l)" -eq "$reviews_before" ]'
+a_codex "git commit -m \"\$(cat <<'EOF'
+docs: add note
+
+Co-authored-by: Codex <noreply@openai.com>
+EOF
+)\""
+check 'Codex blocks a Codex trailer in a here-document message' 'marked "Co-authored-by: Codex <noreply@openai.com>"'
+printf 'docs: add note\n\n\360\237\244\226 Generated with [Claude Code](https://claude.com/claude-code)\n' > "$scratch/attribution-msg.txt"
+a_bash "git commit -F $(printf '%s' "$scratch/attribution-msg.txt")"
+check 'a generated-with line in a message file blocks the commit' 'marked "Generated with [Claude Code]"'
+a_bash 'git commit -m "docs: add note" --trailer "Co-authored-by: Codex <noreply@openai.com>"'
+check 'a co-author trailer option blocks the commit' 'marked "Co-authored-by: Codex"'
+a_bash 'git commit -m "docs: add note" --trailer "Co-authored-by=Codex <noreply@openai.com>"'
+check 'a co-author trailer option in the token=value form blocks the commit' 'marked "Co-authored-by=Codex"'
+a_bash "git commit -m @'
+docs: add note
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+'@" '"PowerShell"'
+check 'a PowerShell here-string message is checked' 'marked "Co-Authored-By: Claude <noreply@anthropic.com>"'
+FAKE_REVIEW_MODE=fail a_bash 'git commit -m "docs: add note" -m "Co-Authored-By: Claude <noreply@anthropic.com>"'
+check 'the check applies when the writing reviewer fails' 'marked "Co-Authored-By: Claude"'
+w_prompt attr 'I accept the co-author line as an exception.'
+a_bash 'git commit -m "docs: add note" -m "Co-Authored-By: Claude <noreply@anthropic.com>"'
+check 'a user message cannot accept the mark as an exception' 'marked "Co-Authored-By: Claude"'
+git -C "$arepo" reset -q
+rm -f -- "$arepo/note.md"
+git -C "$arepo" commit -q --allow-empty -m 'chore: marked' -m 'Co-Authored-By: Claude <noreply@anthropic.com>'
+a_bash 'git commit --amend --no-edit'
+check 'amending a marked commit without a new message is blocked' 'marked "Co-Authored-By: Claude <noreply@anthropic.com>"'
+a_bash 'git commit --allow-empty -C HEAD'
+check 'reusing the message of a marked commit is blocked' 'marked "Co-Authored-By: Claude"'
+a_bash 'git commit --amend -m "chore: unmarked"'
+check 'amending with a new message without the mark passes' '[ "$out" = "{}" ]'
+a_bash 'git commit --allow-empty -m "fix(codex): read claude output" -m "Co-authored-by: Jane Doe <jane@codex.io>"'
+check 'a human co-author and a subject that names the tools pass' '[ "$out" = "{}" ]'
+a_bash 'git commit --allow-empty'
+check 'a message written in an editor is not blocked and the user is told it was not checked' \
+    '! denied && [[ "$out" == *"systemMessage"*"could not check the commit message"*"written in an editor"* ]]'
+a_bash 'git commit --allow-empty -F -'
+check 'a message from standard input is not blocked and is reported as unchecked' \
+    '! denied && [[ "$out" == *"read from standard input"* ]]'
+a_codex 'git commit --allow-empty -m "docs: add note"'
+check 'Codex passes the message once the mark is removed' '[ "$out" = "{}" ]'
+
 w_prompt w4 'Write a note'
 printf 'Stubborn note. VIOLATION\n' > "$wrepo/docs/stubborn.md"
 for attempt in 1 2 3 4 5 6 7 8; do w_stop w4 'Finished.'; blocked_stop || break; done

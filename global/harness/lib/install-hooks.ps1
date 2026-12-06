@@ -80,11 +80,10 @@ function Complete-HarnessTransaction($Transaction) {
 
 function Merge-HarnessLegacyValue($TargetObject, [string]$Name, $SourceValue) {
     $prior = $TargetObject.Get($Name)
-    if ($SourceValue.Kind -ne 'object' -or -not $prior) {
+    if ($SourceValue.Kind -ne 'object' -or -not $prior -or $prior.Kind -ne 'object') {
         $TargetObject.Set($Name, $SourceValue)
         return
     }
-    if ($prior.Kind -ne 'object') { throw "Incompatible Claude Code managed setting: $Name" }
     for ($i=0; $i -lt $SourceValue.Items.Count; $i++) {
         Merge-HarnessLegacyValue $prior $SourceValue.Names[$i] $SourceValue.Items[$i]
     }
@@ -134,7 +133,8 @@ function Sync-Harness {
         $base = Read-HarnessJson $basePath
         if ($base.Kind -ne 'object') { throw 'Expected a Claude Code payload settings object.' }
         for ($i=0; $i -lt $base.Items.Count; $i++) {
-            if ($base.Names[$i] -cin @('outputStyle', 'modelSettings')) {
+            # Every payload key is managed except the hook declaration, which the hook records own.
+            if ($base.Names[$i] -cne 'hooks') {
                 Merge-HarnessLegacyValue $current $base.Names[$i] $base.Items[$i]
             }
         }
