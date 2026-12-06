@@ -119,7 +119,7 @@ Codex의 `PreToolUse`는 도구 실행 전에 검증 결과를 받아야 하므�
 | --- | --- | --- |
 | 승인 판정 | `opus` | `gpt-6.2-sol` |
 | 작성 규칙 검토 | `sonnet` | `gpt-6.2-sol` |
-| 응답 종류 분류, 의존성 이유 확인 | `haiku` | `gpt-6-luna` |
+| 응답 종류 분류, 승인 요청의 이유 확인 | `haiku` | `gpt-6-luna` |
 
 Claude Code의 모델은 별칭으로 지정하므로 새 모델을 따라갑니다. Codex의 모델 이름은 스크립트의 `CODEX_APPROVAL_MODEL`, `CODEX_WRITING_MODEL`, `CODEX_CLASSIFY_MODEL`에 있으며, Codex에서 이 이름을 더 쓸 수 없게 되면 이 값을 고쳐야 합니다. Codex 검토자는 Codex CLI가 항상 읽는 전역 지침 파일(`AGENTS.md`)을 함께 읽습니다. 구독 로그인으로 사용하면 검토자 호출도 같은 사용량 한도에서 차감됩니다.
 
