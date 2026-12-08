@@ -90,12 +90,12 @@ check 'the reviewer receives the tool name and a schema file' \
      grep -q "\"ok\" field" "$scratch/review-log/prompt.1"'
 check 'probe-reviewer tries the Claude Code model of each call kind' \
     '[ "$(sed -n 3p "$scratch/review-log/args.1")" = opus ] && [ "$(sed -n 3p "$scratch/review-log/args.2")" = sonnet ] &&
-     [ "$(sed -n 3p "$scratch/review-log/args.3")" = haiku ] && [[ "$out" == *"classify (haiku): {\"ok\":true}"* ]]'
+     [ "$(sed -n 3p "$scratch/review-log/args.3")" = haiku ] && [ "$(sed -n 3p "$scratch/review-log/args.4")" = opus ] && [[ "$out" == *"classify (haiku): {\"ok\":true}"* ]]'
 rm -rf -- "$scratch/review-log"
 out=$(FAKE_REVIEW_MODE=ok bash "$harness" probe-reviewer codex)
 check 'probe-reviewer tries the Codex model of each call kind' \
     '[ "$(sed -n 3p "$scratch/review-log/args.1")" = gpt-6.2-sol ] && [ "$(sed -n 3p "$scratch/review-log/args.2")" = gpt-6.2-sol ] &&
-     [ "$(sed -n 3p "$scratch/review-log/args.3")" = gpt-6-luna ]'
+     [ "$(sed -n 3p "$scratch/review-log/args.3")" = gpt-6-luna ] && [ "$(sed -n 3p "$scratch/review-log/args.4")" = gpt-6.2-sol ]'
 for mode in fail garbage array; do
     out=$(FAKE_REVIEW_MODE=$mode bash "$harness" probe-reviewer claude)
     code=$?
@@ -167,8 +167,8 @@ run_case() {
             esac
             ;;
     esac
-    out=$(printf '{"session_id":"cases","hook_event_name":"PreToolUse","cwd":%s,"tool_name":"%s","tool_input":%s}' \
-        "$(printf '%s' "$repo" | quote)" "$tool" "$input" | CLAUDECODE=1 bash "$harness")
+    out=$(printf '{"session_id":"cases-%s","hook_event_name":"PreToolUse","cwd":%s,"tool_name":"%s","tool_input":%s}' \
+        "$cases" "$(printf '%s' "$repo" | quote)" "$tool" "$input" | CLAUDECODE=1 bash "$harness")
     case "$expect" in
         pass) [ "$out" = '{}' ] ;;
         remote) label='[remote change]' ;;
@@ -230,7 +230,7 @@ prompt_event() {
 }
 run_if_allowed() {
     command_event "$1" "$2"
-    if [ "$out" = '{}' ]; then (cd "$repo" && bash -c "$2"); else return 1; fi
+    if ! denied; then (cd "$repo" && bash -c "$2"); else return 1; fi
 }
 initial=$(git -C "$bare" show-ref)
 for command in 'git push origin main' 'git push --force origin feature' 'git push origin :feature'; do
@@ -251,6 +251,7 @@ cat > "$scratch/bin/gh" <<'GH'
 case "$1 $2" in
     'pr list')
         if [ "${FAKE_PR_LOOKUP:-open}" = fail ]; then exit 1; fi
+        if [ "${FAKE_PR_LOOKUP:-open}" = none ]; then printf '[]\n'; exit 0; fi
         printf '[{"number":7,"url":"https://github.com/sample/project/pull/7"}]\n'
         ;;
     'pr view')
@@ -268,7 +269,7 @@ sed 's/^# 작성 규칙$/# 작성 규칙 RULES_MARKER_ONE/' "$root/global/skills
 cp "$skill_dir/SKILL.md" "$scratch/codex/skills/writing-rules/SKILL.md"
 by_number() { awk -F. '{print $NF "	" $0}' | sort -n | cut -f2-; }
 writing_prompts() { grep -l '^=== Hunks' "$FAKE_REVIEW_LOG"/prompt.* 2> /dev/null | by_number; }
-approval_prompts() { grep -L -e '^=== Hunks' -e '^Classify how the final message' -e '^An assistant asked the user to approve the operations' "$FAKE_REVIEW_LOG"/prompt.* 2> /dev/null | by_number; }
+approval_prompts() { grep -L -e '^=== Hunks' -e '^Classify how the final message' -e '^An assistant asked the user to approve the operations' -e '^Interpret the user messages' "$FAKE_REVIEW_LOG"/prompt.* 2> /dev/null | by_number; }
 for command in 'gh pr create --head feature --base main --body summary' 'gh pr merge 7' \
     'gh pr close 7' 'gh issue comment 7 --body summary' 'gh release create v1' 'gh repo edit --visibility private'; do
     run_if_allowed blocked "$command"
@@ -286,9 +287,10 @@ export AGENT_SETTINGS_REVIEWER="$fake" FAKE_REVIEW_LOG="$scratch/approval-log"
 export FAKE_REVIEW_RESPONSE="$scratch/approval.json"
 # verdict APPROVED MESSAGE SCOPE_CHANGED [REQUEST_ID [VERSION_NAMED [PIN_FORMAT_DECIDED]]]
 verdict() {
-    printf '{"approved":%s,"message":%s,"scope_changed":%s,"repeated":false,"request_id":%s,"version_named":%s,"pin_format_decided":%s,"reason":"fixture verdict"}\n' \
+    printf '{"approved":%s,"message":%s,"scope_changed":%s,"request_id":%s,"version_named":%s,"pin_format_decided":%s,"reason":"fixture verdict"}\n' \
         "$1" "$2" "$3" "$(printf '%s' "${4:-}" | quote)" "${5:-false}" "${6:-false}" > "$FAKE_REVIEW_RESPONSE"
 }
+request_id() { printf '%s' "$out" | grep -o 'Approval request R-[0-9a-f]*' | head -n 1 | sed 's/.* //'; }
 prompt_event approval 'Implement it'
 verdict false 0 false
 command_event approval 'git push origin main'
@@ -299,7 +301,7 @@ verdict true 2 false "$request"
 command_event approval 'git push origin main'
 check 'a later approval for the identical request allows the push' '[ "$out" = "{}" ]'
 command_event approval 'git push origin main'
-check 'a used approval cannot run the same push again' 'denied && [[ "$out" == *"already been used"* ]]'
+check 'a used approval cannot run the same push again' 'denied && [ -n "$(request_id)" ] && [ "$(request_id)" != "$request" ]'
 command_event approval 'gh pr create --repo sample/project --head feature --base main --draft --body ASSISTANT_BODY_SENTINEL'
 check 'push approval does not carry over to PR creation' 'denied && [[ "$out" == *"source=feature; base=main; draft=true"* ]]'
 check 'approval reviewer gets user prompts, request and prior grants without assistant text or PR body' \
@@ -321,7 +323,7 @@ check 'a PR approval request identifies and records the PR state' 'denied && [ -
 prompt_event pr_drift "Approve $request"
 verdict true 1 false "$request"
 FAKE_PR_STATE=CLOSED command_event pr_drift 'gh pr close 7 --repo sample/project'
-check 'an intervening PR state change invalidates the earlier request' 'denied && [[ "$out" == *"earlier request does not match"* ]]'
+check 'an intervening PR state change invalidates the earlier request' 'denied && [ -n "$(request_id)" ] && [ "$(request_id)" != "$request" ]'
 
 prompt_event batch 'Push main to origin and open a draft PR from feature to main in sample/project'
 verdict true 1 false
@@ -330,7 +332,7 @@ check 'one approval can cover both protected actions in a call' '[ "$out" = "{}"
 batch_grants="$scratch/claude/agent-settings/harness-state/batch/grants.jsonl"
 check 'the batch records one use of each protected action' '[ "$(wc -l < "$batch_grants")" -eq 2 ]'
 command_event batch 'gh pr create --repo sample/project --head feature --base main --draft --body summary'
-check 'a batch approval cannot be reused as a standalone PR approval' 'denied && [[ "$out" == *"already been used"* ]]'
+check 'a batch approval cannot be reused as a standalone PR approval' 'denied && [ -n "$(request_id)" ]'
 
 prompt_event moot 'Tidy up the branches'
 verdict false 0 false
@@ -344,9 +346,8 @@ hook claude "$(printf '{"session_id":"moot","hook_event_name":"Stop","cwd":%s,"l
 check 'a request for operations that an approval already ran is not asked for at Stop' \
     '[[ "$out" != *"decision"* ]]'
 command_event moot 'git push origin main'
-check 'the approval runs the operation once whatever form the retry takes' 'denied && [[ "$out" == *"already been used"* ]]'
+check 'the approval runs the operation once whatever form the retry takes' 'denied && [ -n "$(request_id)" ] && [ "$(request_id)" != "$moot_first" ]'
 
-request_id() { printf '%s' "$out" | grep -o 'Approval request R-[0-9a-f]*' | head -n 1 | sed 's/.* //'; }
 state=${batch_grants%/batch/grants.jsonl}
 prompt_event reuse 'Tidy up the branches'
 verdict false 0 false
@@ -394,7 +395,7 @@ prompt_event supersede "Approve $supersede_old"
 verdict true 2 false "$supersede_old"
 command_event supersede 'git branch -D doomed'
 check 'an approval of the replaced request does not delete the branch' \
-    'denied && [[ "$out" == *"earlier request does not match"* ]] && git -C "$repo" rev-parse -q --verify refs/heads/doomed > /dev/null'
+    'denied && [ "$(request_id)" = "$supersede_new" ] && git -C "$repo" rev-parse -q --verify refs/heads/doomed > /dev/null'
 git -C "$repo" update-ref -d refs/heads/doomed
 
 stop_event() {
@@ -420,7 +421,7 @@ verdict true 2 false "$why_first"
 command_event why 'git push origin main'
 why_second=$(request_id)
 check 'a reply cannot approve the undelivered request, and the retry gets a new one' \
-    'denied && [[ "$out" == *"was not shown to the user with the reasons"* ]] && [ -n "$why_second" ] && [ "$why_second" != "$why_first" ]'
+    'denied && [ -n "$why_second" ] && [ "$why_second" != "$why_first" ]'
 stop_event why "Approval request $why_second: push main to origin, the last step of the branch cleanup, so that the remote has the tidied main."
 check 'a request shown with its reasons lets the response end' '! stopped'
 
@@ -466,19 +467,25 @@ prompt_event drift 'Force-with-lease push feature after finishing A'
 git clone -q -b feature "$bare" "$scratch/other" &&
     git -C "$scratch/other" -c user.name=test -c user.email=test@example.invalid commit --allow-empty -qm 'on remote' &&
     git -C "$scratch/other" push -q origin feature || { fail 'remote drift fixture'; exit 1; }
+drift_tip=$(git -C "$scratch/other" rev-parse HEAD)
 verdict true 1 false
 command_event drift 'git push --force-with-lease origin feature'
-check 'remote drift requires approval even when the reviewer would allow it' 'denied && [[ "$out" == *"Remote ref refs/heads/feature changed"* ]]'
+check 'remote drift requires approval even when the reviewer would allow it' \
+    'denied && [[ "$out" == *"Changes since the approval:"*"Remote ref refs/heads/feature changed"* && "$out" == *"$drift_tip"* ]]'
 
 prompt_event local 'Discard tracked changes in the fixture'
 printf 'more changes\n' >> "$repo/stashed.txt"
 command_event local 'git reset --hard'
-check 'the gate detects new deletion targets after a prior instruction' 'denied && [[ "$out" == *"would also discard stashed.txt"* ]]'
+check 'the gate detects new deletion targets after a prior instruction' \
+    'denied && [[ "$out" == *"Changes since the approval:"*"would also discard stashed.txt"* ]]'
+prompt_event malformed 'Push main to origin'
 printf '{"approved":true,"message":"1"}\n' > "$FAKE_REVIEW_RESPONSE"
-command_event local 'git reset --hard'
-check 'malformed reviewer output holds the call' 'denied && [[ "$out" == *"invalid verdict"* ]]'
-FAKE_REVIEW_MODE=fail command_event local 'git reset --hard'
-check 'a reviewer execution failure holds the call' 'denied && [[ "$out" == *"did not finish"* ]]'
+command_event malformed 'git push origin main'
+check 'malformed reviewer output holds the call' 'denied && [ -n "$(request_id)" ]'
+prompt_event malformed 'Push main to origin now'
+verdict true 2 false
+FAKE_REVIEW_MODE=fail command_event malformed 'git push origin main'
+check 'a reviewer execution failure holds the call' 'denied && [ -n "$(request_id)" ]'
 command_event local_fingerprint 'git reset --hard'
 request=$(printf '%s' "$out" | sed -n 's/.*Approval request \(R-[0-9a-f]*\).*/\1/p')
 prompt_event local_fingerprint "Approve $request"
@@ -486,7 +493,28 @@ verdict true 1 false "$request"
 printf 'new content in the same file\n' >> "$repo/stashed.txt"
 command_event local_fingerprint 'git reset --hard'
 check 'an earlier deletion request also expires when the content at the same path changes' \
-    'denied && [[ "$out" == *"earlier request does not match"* ]]'
+    'denied && [ -n "$(request_id)" ] && [ "$(request_id)" != "$request" ]'
+
+# An approval request holds its ID, the operation facts and how to approve it, and says nothing
+# about how the harness read earlier user messages.
+prompt_event form 'Push main to origin EARLIER_APPROVAL_SENTINEL'
+verdict true 1 false
+command_event form 'git push origin main'
+check 'the earlier message approves its own push' '[ "$out" = "{}" ]'
+prompt_event form 'Tidy up the branches'
+printf '{"approved":false,"message":0,"scope_changed":false,"request_id":"","version_named":false,"pin_format_decided":false,"reason":"VERDICT_REASON_SENTINEL"}\n' \
+    > "$FAKE_REVIEW_RESPONSE"
+command_event form 'git push --force origin feature'
+form_id=$(request_id)
+check 'a request holds its ID, facts and approval method without the verdict reason or earlier messages' \
+    'denied && [ -n "$form_id" ] && [[ "$out" == *"[remote change]"* && "$out" == *"Wait for the user to approve"* ]] &&
+     [[ "$out" != *VERDICT_REASON_SENTINEL* && "$out" != *EARLIER_APPROVAL_SENTINEL* && "$out" != *"Changes since the approval"* ]]'
+check 'a Claude Code deny shows the request once, without a systemMessage' 'denied && [[ "$out" != *systemMessage* ]]'
+command_event form 'git push --force origin feature'
+check 'a retry in the same response names the request without repeating its facts' \
+    '[ "$out" = "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Approval request $form_id was already presented in this response. Wait for the user'"'"'s reply.\"}}" ]'
+stop_event form 'Done.'
+check 'the request presented again still has to reach the user in this response' 'stopped && [[ "$out" == *"$form_id"* ]]'
 
 # --- Subagent sessions -------------------------------------------------------------------
 prompt_event claude_sub 'Push local main to origin'
@@ -552,11 +580,11 @@ for fixture in "$root"/tests/harness/manifests/*/; do
                 ;;
         esac
         if [ "$form" = apply_patch ]; then
-            out=$(printf '{"session_id":"deps","turn_id":"t","hook_event_name":"PreToolUse","cwd":%s,"tool_name":"apply_patch","tool_input":%s}' \
-                "$(printf '%s' "$project" | quote)" "$input" | bash "$harness")
+            out=$(printf '{"session_id":"deps-%s","turn_id":"t","hook_event_name":"PreToolUse","cwd":%s,"tool_name":"apply_patch","tool_input":%s}' \
+                "$name" "$(printf '%s' "$project" | quote)" "$input" | bash "$harness")
         else
-            out=$(printf '{"session_id":"deps","hook_event_name":"PreToolUse","cwd":%s,"tool_name":"%s","tool_input":%s}' \
-                "$(printf '%s' "$project" | quote)" "$form" "$input" | CLAUDECODE=1 bash "$harness")
+            out=$(printf '{"session_id":"deps-%s-%s","hook_event_name":"PreToolUse","cwd":%s,"tool_name":"%s","tool_input":%s}' \
+                "$name" "$form" "$(printf '%s' "$project" | quote)" "$form" "$input" | CLAUDECODE=1 bash "$harness")
         fi
         if ! denied || [[ "$out" != *'[dependency change]'* ]]; then
             fail "$form of $name/$rel is a dependency change"
@@ -949,6 +977,8 @@ check 'a failed registry lookup is shown as not checked' \
 d_edit d1 package.json '"chalk": "^4.1.2"' $'"chalk": "^4.1.2",\n    "beta-only": "^1.0.0"'
 check 'a pre-release reported as latest is not taken as the latest stable version' 'denied && has "reports the pre-release 2.0.0-beta.1"'
 mv "$scratch/registry/registry.npmjs.org_lodash_latest" "$scratch/lodash.saved"
+verdict false 0 false
+d_prompt d1 'What does the lodash update change?'
 d_edit d1 package.json '"lodash": "^4.17.0"' '"lodash": "^4.17.20"'
 check 'registry results are reused from the session cache' 'denied && has "Latest stable version: 4.17.21"'
 mv "$scratch/lodash.saved" "$scratch/registry/registry.npmjs.org_lodash_latest"
@@ -963,7 +993,7 @@ for case in \
     d_edit d1 "$file" "$old" "$new"
     check "the latest stable version is looked up for $target" 'denied && has "$target" && has "$latest" && ! has "Pinning"'
 done
-d_edit d1 .nvmrc 20 22
+d_edit d1 .nvmrc 20 23
 check 'Node.js requests also show the latest LTS version' 'denied && has "Latest LTS version: v22.12.0"'
 d_edit d1 .github/workflows/ci.yml 'actions/checkout@v3' 'actions/checkout@v4'
 check 'a CI action request shows the tag and commit SHA of both versions and asks how to pin' \
@@ -982,7 +1012,7 @@ check 'an instruction to update to the latest version allows an update within th
 d_prompt d3 'chalk를 최신으로 올려'
 d_bash d3 'npm install chalk@latest'
 check 'the same instruction holds a major version change and shows it' \
-    'denied && has "major version changes from 4 to 5" && has "only if it names that version"'
+    'denied && has "major version changes from 4 to 5"'
 d_prompt d4 'lodash 최신으로 올려'
 d_bash d4 'npm install lodash@4.17.20'
 check 'the same instruction holds a version older than the latest stable one' 'denied && has "older than the latest stable version 4.17.21"'
@@ -993,7 +1023,7 @@ check 'an instruction that names the version allows it' '[ "$out" = "{}" ]'
 
 d_prompt d6 'actions/checkout을 v4로 올려'
 d_edit d6 .github/workflows/ci.yml 'actions/checkout@v3' 'actions/checkout@v4'
-check 'a CI action is held until the user chooses how to pin it' 'denied && has "has not chosen whether to pin"'
+check 'a CI action is held until the user chooses how to pin it' 'denied && has "Ask the user whether to pin each container image and CI action"'
 verdict true 1 false '' true true
 d_edit d6 .github/workflows/ci.yml 'actions/checkout@v3' 'actions/checkout@v4'
 check 'the action passes once the pinning format is chosen' '[ "$out" = "{}" ]'
@@ -1012,13 +1042,350 @@ d_prompt d7 "Approve $first_request"
 verdict true 2 false "$first_request"
 d_bash d7 'npm install dayjs'
 check 'a reply cannot approve an undelivered request, and the retry gets a new request' \
-    'denied && has "was not shown to the user with the reasons" && [ -n "$(request_id)" ] && [ "$(request_id)" != "$first_request" ]'
+    'denied && [ -n "$(request_id)" ] && [ "$(request_id)" != "$first_request" ]'
 verdict false 0 false
 d_prompt d8 'Add a date library'
 d_bash d8 'npm install dayjs'
 second_request=$(request_id)
 d_stop d8 "Approval request $second_request: I want to add dayjs because the date picker needs it. Approve?"
 check 'a request shown with its reasons ends the response' '[ "$out" = "{}" ]'
+
+# --- Message interpretation ----------------------------------------------------------------------
+export FAKE_REVIEW_LOG="$scratch/interpret-log"
+interp_prompts() { grep -l '^Interpret the user messages' "$FAKE_REVIEW_LOG"/prompt.* 2> /dev/null | by_number; }
+messages_of() { cat "$state/$1/messages.jsonl" 2> /dev/null; }
+verdict false 0 false
+prompt_event i_id 'Tidy up the branches'
+command_event i_id 'git push origin main'
+i_request=$(request_id)
+prompt_event i_id "$i_request, 승인합니다."
+before_interpret=$(interp_prompts | wc -l)
+command_event i_id 'git push origin main'
+check 'a reply with only request IDs is interpreted without a reviewer call' \
+    '[ -n "$i_request" ] && [ "$(interp_prompts | wc -l)" -eq "$before_interpret" ] &&
+     messages_of i_id | grep -q "{\"seq\":2,\"approved_requests\":\[\"$i_request\"\],\"directive\":false,.*\"source\":\"text\"}"'
+prompt_event i_text "$i_request 말고 다른 것만 승인"
+command_event i_text 'git push origin main'
+check 'a reply with other words goes to the interpretation reviewer' \
+    'grep -q "말고 다른 것만" "$(interp_prompts | tail -n 1)" && messages_of i_text | grep -q "\"directive\":true,.*\"source\":\"reviewer\""'
+
+prompt_event i_batch 'INTERP_BATCH_ONE'
+prompt_event i_batch 'INTERP_BATCH_TWO'
+command_event i_batch 'git push origin main'
+command_event i_batch 'git push origin main'
+command_event i_batch 'git push origin :feature'
+i_files=$(grep -l INTERP_BATCH_ONE $(interp_prompts) 2> /dev/null)
+check 'messages are interpreted together once, however many protected calls follow' \
+    '[ "$(printf "%s\n" "$i_files" | grep -c .)" -eq 1 ] && [ "$(grep -c INTERP_BATCH_ONE "$i_files")" -eq 1 ] &&
+     [ "$(grep -c INTERP_BATCH_TWO "$i_files")" -eq 1 ] && grep -q "^=== Message 2$" "$i_files" &&
+     [ "$(messages_of i_batch | wc -l)" -eq 2 ]'
+check 'the interpretation uses the approval model and gets the candidate repositories' \
+    '[ "$(sed -n 3p "$(args_of "$i_files")")" = opus ] && grep -q "^remote origin: .*/remote$" "$i_files" && grep -q "^this call: .*/remote$" "$i_files"'
+
+prompt_event i_fail 'INTERP_FAIL_ONE'
+FAKE_REVIEW_MODE=fail command_event i_fail 'git push origin main'
+command_event i_fail 'git push origin main'
+check 'a failed interpretation is recorded as a directive and not retried' \
+    'messages_of i_fail | grep -q "{\"seq\":1,\"approved_requests\":\[\],\"directive\":true,\"ranges\":\[\],\"revocations\":\[\],\"unsupported\":\"\",\"source\":\"failed\"}" &&
+     [ "$(grep -l INTERP_FAIL_ONE $(interp_prompts) | wc -l)" -eq 1 ]'
+
+export FAKE_INTERPRET="$scratch/interpret.jsonl"
+printf '%s\n' '{"seq":1,"approved_requests":[],"directive":false,"ranges":[{"repository":"sample/project","kinds":["tag_push","tag_delete"],"branches":[],"tags":["v1*"]}],"revocations":[],"unsupported":""}' > "$FAKE_INTERPRET"
+prompt_event i_range 'You may push and delete v1 tags in sample/project'
+command_event i_range 'git push origin main'
+check 'an interpreted range is recorded with its repository, kinds and patterns' \
+    'messages_of i_range | grep -q "\"ranges\":\[{\"repository\":\"sample/project\",\"kinds\":\[\"tag_push\",\"tag_delete\"\],\"branches\":\[\],\"tags\":\[\"v1\*\"\]}\]"'
+printf '%s\n' '{"seq":1,"approved_requests":[],"directive":false,"ranges":[{"repository":"sample/project","kinds":["everything"],"branches":[],"tags":[]}],"revocations":[],"unsupported":""}' > "$FAKE_INTERPRET"
+prompt_event i_badkind 'Do anything in sample/project'
+command_event i_badkind 'git push origin main'
+check 'an interpretation with an unknown kind counts as failed' 'messages_of i_badkind | grep -q "\"directive\":true,\"ranges\":\[\],.*\"source\":\"failed\""'
+
+# --- Approval validity and decision order --------------------------------------------------------
+# An approval lasts until the next user message, and only an instruction reaches the approval reviewer.
+export FAKE_REVIEW_LOG="$scratch/order-log"
+approval_count() { approval_prompts | wc -l | tr -d ' '; }
+quiet() {  # quiet SEQ...: the interpretation finds no instruction in these messages
+    local seq
+    : > "$FAKE_INTERPRET"
+    for seq in "$@"; do
+        printf '{"seq":%s,"approved_requests":[],"directive":false,"ranges":[],"revocations":[],"unsupported":""}\n' "$seq" >> "$FAKE_INTERPRET"
+    done
+}
+verdict true 1 false
+quiet 1 3
+prompt_event v_id 'Tidy up the branches'
+command_event v_id 'git push origin main'
+v_request=$(request_id)
+prompt_event v_id "Approve $v_request"
+prompt_event v_id 'What else is left?'
+command_event v_id 'git push origin main'
+check 'an approved request ID expires at the next user message and the request is presented again' \
+    'denied && [ -n "$v_request" ] && [ "$(request_id)" = "$v_request" ]'
+prompt_event v_id "Approve $v_request"
+command_event v_id 'git push origin main'
+check 'a request ID approved in the latest message allows the call without the approval reviewer' \
+    '[ "$out" = "{}" ] && [ "$(approval_count)" -eq 0 ]'
+
+quiet 2
+prompt_event v_dir 'Push main to origin'
+prompt_event v_dir 'Unrelated question'
+command_event v_dir 'git push origin main'
+check 'an instruction expires at the next user message without an approval reviewer call' \
+    'denied && [ "$(approval_count)" -eq 0 ]'
+prompt_event v_same 'Push main to origin as refs/heads/same-response'
+run_if_allowed v_same 'git push -q origin main:refs/heads/same-response'
+check 'an instruction runs the push in the same response' \
+    '[ "$?" -eq 0 ] && [ "$(git -C "$bare" rev-parse refs/heads/same-response)" = "$(git -C "$repo" rev-parse main)" ]'
+
+quiet
+prompt_event v_old 'EARLIER_MESSAGE_SENTINEL push main to origin'
+prompt_event v_old 'Push main to origin now'
+command_event v_old 'git push origin main'
+check 'a verdict that names an earlier message does not approve' 'denied'
+check 'the approval reviewer gets the latest message only' \
+    'grep -q "Push main to origin now" "$(approval_prompts | tail -n 1)" &&
+     ! grep -q EARLIER_MESSAGE_SENTINEL "$(approval_prompts | tail -n 1)"'
+
+quiet 1
+v_before=$(approval_count)
+prompt_event v_five 'Tidy up the branches'
+v_ids=
+for command in 'git push origin main' 'git push --force origin feature' 'git push origin :feature' \
+    'gh pr close 7 --repo sample/project' 'gh pr merge 7 --repo sample/project'; do
+    command_event v_five "$command"
+    if denied; then v_ids="$v_ids $(request_id)"; fi
+done
+check 'five operations after a message without approval make five requests without the approval reviewer' \
+    '[ "$(printf "%s\n" $v_ids | sort -u | grep -c .)" -eq 5 ] && [ "$(approval_count)" -eq "$v_before" ]'
+
+quiet 1
+d_prompt v_pin 'Update the checkout action'
+d_edit v_pin .github/workflows/ci.yml 'actions/checkout@v3' 'actions/checkout@v4'
+v_pin_request=$(request_id)
+d_prompt v_pin "Approve $v_pin_request"
+v_before=$(approval_count)
+d_edit v_pin .github/workflows/ci.yml 'actions/checkout@v3' 'actions/checkout@v4'
+check 'a request ID alone does not answer how to pin and presents the request again' \
+    'denied && [ -n "$v_pin_request" ] && [ "$(request_id)" = "$v_pin_request" ] && has "Ask the user whether to pin" &&
+     [ "$(approval_count)" -eq "$v_before" ]'
+d_prompt v_pin "Approve $v_pin_request and pin it by commit SHA"
+verdict true 3 false "$v_pin_request" true true
+d_edit v_pin .github/workflows/ci.yml 'actions/checkout@v3' 'actions/checkout@v4'
+check 'a request ID with a pinning choice goes to the approval reviewer and is allowed' \
+    '[ "$out" = "{}" ] && [ "$(approval_count)" -eq $((v_before + 1)) ]'
+
+# --- Scope rules ---------------------------------------------------------------------------------
+# A range lets the operations it covers run without a request until the session ends or the user
+# revokes it. Remote X and Y are local bare repositories; remote gh is a GitHub URL that a stand-in
+# git resolves to a local bare repository, so its pushes are classified as GitHub pushes.
+xbare="$scratch/x.git" ybare="$scratch/y.git" ghbare="$scratch/gh.git"
+for b in "$xbare" "$ybare" "$ghbare"; do git init -q --bare "$b" || { fail 'scope remote fixture'; exit 1; }; done
+git -C "$repo" remote add x "$xbare" && git -C "$repo" remote add y "$ybare" &&
+    git -C "$repo" remote add gh https://github.com/sample/project.git &&
+    git -C "$repo" push -q x main feature && git -C "$repo" push -q "$ghbare" main main:refs/heads/s-pr ||
+    { fail 'scope remote fixture'; exit 1; }
+mkdir "$scratch/gitbin"
+cat > "$scratch/gitbin/git" <<GIT
+#!/usr/bin/env bash
+args=()
+for a in "\$@"; do
+    if [ "\$a" = https://github.com/sample/project.git ]; then args+=("$ghbare"); else args+=("\$a"); fi
+done
+exec "$(command -v git)" "\${args[@]}"
+GIT
+chmod +x "$scratch/gitbin/git"
+gh_event() { PATH="$scratch/gitbin:$PATH" command_event "$@"; }
+remote_has() { git -C "$1" rev-parse -q --verify "$2" > /dev/null; }
+interpret_as() {  # interpret_as SEQ RANGES REVOCATIONS [UNSUPPORTED]: the interpretation of message SEQ
+    printf '{"seq":%s,"approved_requests":[],"directive":false,"ranges":%s,"revocations":%s,"unsupported":"%s"}\n' \
+        "$1" "$2" "$3" "${4:-}" >> "$FAKE_INTERPRET"
+}
+quiet 1
+prompt_event s_key 'Which remote is X?'
+command_event s_key 'git push x main'
+x_key=$(sed -n 's/^this call: //p' "$(interp_prompts | tail -n 1)" | head -n 1)
+x_range() {  # x_range KINDS [BRANCHES [TAGS]]: one range entry for X
+    printf '{"repository":%s,"kinds":%s,"branches":%s,"tags":%s}' "$(printf '%s' "$x_key" | quote)" "$1" "${2:-[]}" "${3:-[]}"
+}
+check 'the key of remote X is offered to the interpretation' '[ -n "$x_key" ] && [[ "$x_key" == *x ]]'
+
+: > "$FAKE_INTERPRET"
+interpret_as 1 "[$(x_range '["tag_push","tag_delete","branch_push"]')]" '[]'
+interpret_as 2 '[]' '[]'
+prompt_event s_a 'For this session you may push and delete tags on X and push branches to it'
+prompt_event s_a 'Let us continue with the release'
+git -C "$repo" tag s-one main && git -C "$repo" tag s-two main && git -C "$repo" branch s-branch main
+s_before=$(approval_count)
+run_if_allowed s_a 'git push -q x refs/tags/s-one'
+s_one=$?
+s_notice=$out
+run_if_allowed s_a 'git push -q x refs/tags/s-two'
+s_two=$?
+s_quiet=$out
+check 'the first call after a range shows it once with its repository, kinds and duration' \
+    '[[ "$s_notice" == *'"'"'"systemMessage":"Agent harness scope approval, valid until this session ends or the user revokes it.'"'"'* &&
+       "$s_notice" == *"$x_key: tag_push, tag_delete, branch_push"* && "$s_quiet" != *systemMessage* ]]'
+check 'tags within the range are pushed after another user message' \
+    '[ "$s_one" -eq 0 ] && [ "$s_two" -eq 0 ] && remote_has "$xbare" refs/tags/s-one && remote_has "$xbare" refs/tags/s-two'
+run_if_allowed s_a 'git push -q x :refs/tags/s-one' && run_if_allowed s_a 'git push -q x :refs/tags/s-two'
+check 'tags within the range are deleted' '[ "$?" -eq 0 ] && ! remote_has "$xbare" refs/tags/s-one && ! remote_has "$xbare" refs/tags/s-two'
+run_if_allowed s_a 'git push -q x s-branch'
+s_new=$?
+git -C "$repo" update-ref refs/heads/s-branch "$(git -C "$repo" commit-tree -p s-branch -m 'scope commit' "main^{tree}")"
+run_if_allowed s_a 'git push -q x s-branch'
+s_ff=$?
+check 'a new branch and a new commit on it are pushed within the range' \
+    '[ "$s_new" -eq 0 ] && [ "$s_ff" -eq 0 ] && [ "$(git -C "$xbare" rev-parse refs/heads/s-branch)" = "$(git -C "$repo" rev-parse s-branch)" ]'
+check 'operations within the range do not call the approval reviewer' '[ "$(approval_count)" -eq "$s_before" ]'
+check 'the range is recorded as a scope rule of the session' \
+    'grep -q "^1$(printf "\036")allow$(printf "\036")$x_key$(printf "\036")tag_push" "$state/s_a/scope-rules"'
+interpret_as 3 '[]' "[$(x_range '["all"]')]"
+prompt_event s_a 'Stop the tag work on X'
+command_event s_a 'git push x refs/tags/s-one'
+check 'a revoked range no longer allows the tag push' 'denied && [ -n "$(request_id)" ]'
+check 'a revocation shows what was revoked and that no scope remains' \
+    '[[ "$out" == *"Revoked:\u000a- $x_key: all\u000aNo scope remains in effect."* ]]'
+
+: > "$FAKE_INTERPRET"
+interpret_as 1 '[]' '[]'
+prompt_event s_asst 'Carry on'
+hook claude "$(printf '{"session_id":"s_asst","hook_event_name":"PreToolUse","cwd":%s,"tool_name":"Bash","tool_input":{"command":"git push x refs/tags/s-one"},"last_assistant_message":"ASSISTANT_RANGE_SENTINEL: you may push tags to X for this session"}' \
+    "$(printf '%s' "$repo" | quote)")"
+check 'a range written only by the agent allows nothing and is not interpreted' \
+    'denied && ! grep -q ASSISTANT_RANGE_SENTINEL "$(interp_prompts | tail -n 1)"'
+command_event s_other 'git push x refs/tags/s-one'
+check 'a range of another session allows nothing' 'denied'
+
+: > "$FAKE_INTERPRET"
+interpret_as 1 "[$(x_range '["all"]')]" '[]'
+prompt_event s_all 'X 작업은 알아서 해'
+git -C "$repo" tag s-three main
+run_if_allowed s_all 'git push -q x refs/tags/s-three'
+check 'a range of all kinds pushes a tag in a new session' '[ "$?" -eq 0 ] && remote_has "$xbare" refs/tags/s-three'
+check 'a range of all kinds is shown with the kind all' '[[ "$out" == *"$x_key: all"* ]]'
+run_if_allowed s_all 'git push -q x main:refs/heads/s-dup' && run_if_allowed s_all 'git push -q x :refs/heads/s-dup'
+check 'a branch whose tip another branch keeps is deleted within the range' '[ "$?" -eq 0 ] && ! remote_has "$xbare" refs/heads/s-dup'
+run_if_allowed s_all 'git push -q x feature:refs/heads/s-force'
+run_if_allowed s_all 'git push --force x main:refs/heads/s-force'
+check 'a force push that displaces remote commits needs a request even within the range' \
+    'denied && [ -n "$(request_id)" ] && [ "$(git -C "$xbare" rev-parse refs/heads/s-force)" = "$(git -C "$repo" rev-parse feature)" ]'
+git -C "$repo" update-ref refs/heads/s-unique "$(git -C "$repo" commit-tree -p main -m 'only here' "main^{tree}")"
+run_if_allowed s_all 'git push -q x s-unique'
+run_if_allowed s_all 'git push x :refs/heads/s-unique'
+check 'deleting a branch with commits no other branch keeps needs a request' 'denied && [ -n "$(request_id)" ] && remote_has "$xbare" refs/heads/s-unique'
+command_event s_all 'git push y main'
+check 'a push to another repository needs a request' 'denied && [ -n "$(request_id)" ]'
+printf 'scope change\n' >> "$repo/modified.txt"
+command_event s_all 'git checkout -- modified.txt'
+check 'a local change that discards work needs a request within the range' 'denied && [ -n "$(request_id)" ]'
+git -C "$repo" checkout -q -- modified.txt
+command_event s_all 'npm install left-pad'
+check 'a dependency change needs a request within the range' 'denied && [ -n "$(request_id)" ]'
+
+: > "$FAKE_INTERPRET"
+interpret_as 1 '[{"repository":"Sample/Project","kinds":["all"],"branches":[],"tags":[]}]' '[]'
+prompt_event s_gh 'sample/project 작업은 알아서 해'
+gh_event s_gh 'git push gh :s-pr'
+check 'deleting a GitHub branch that an open PR uses needs a request' 'denied && [ -n "$(request_id)" ] && [[ "$out" == *"/pull/7"* ]]'
+FAKE_PR_LOOKUP=fail gh_event s_gh 'git push gh :s-pr'
+check 'deleting a GitHub branch whose PRs cannot be checked needs a request' 'denied'
+FAKE_PR_LOOKUP=none gh_event s_gh 'git push gh :s-pr'
+check 'deleting a GitHub branch without open PRs runs within the range' '[ "$out" = "{}" ]'
+command_event s_gh 'gh api -X POST repos/sample/project/branches/feature/rename -f new_name=renamed'
+check 'a remote branch rename needs a request within the range' 'denied && [ -n "$(request_id)" ]'
+command_event s_gh 'gh api -X DELETE repos/sample/project'
+check 'a repository deletion needs a request within the range' 'denied'
+command_event s_gh 'gh release create v9 --repo sample/project'
+check 'a GitHub write of a kind within the range runs' '[ "$out" = "{}" ]'
+
+: > "$FAKE_INTERPRET"
+interpret_as 1 '[]' '[]'
+interpret_as 2 "[$(x_range '["tag_delete"]')]" '[]'
+prompt_event s_kind 'Push tags'
+prompt_event s_kind 'You may delete tags on X'
+command_event s_kind 'git push x main:refs/heads/s-kind'
+check 'a kind outside the range needs a request' 'denied && [ -n "$(request_id)" ]'
+
+: > "$FAKE_INTERPRET"
+interpret_as 1 "[$(x_range '["tag_push","tag_delete","branch_push"]' '["main"]' '["v1*"]')]" '[]'
+prompt_event s_pat 'X에서 v1로 시작하는 태그의 push와 삭제, main 브랜치 push는 해도 된다'
+git -C "$repo" tag v1.2.3 main && git -C "$repo" tag v1.2.4 main && git -C "$repo" tag v2.0.0 main
+run_if_allowed s_pat 'git push -q x refs/tags/v1.2.3'
+p_tag=$?
+run_if_allowed s_pat 'git push -q x main'
+p_main=$?
+check 'a range with patterns pushes a matching tag and branch' \
+    '[ "$p_tag" -eq 0 ] && [ "$p_main" -eq 0 ] && remote_has "$xbare" refs/tags/v1.2.3'
+command_event s_pat 'git push x refs/tags/v2.0.0'
+check 'a tag outside the pattern needs a request' 'denied'
+command_event s_pat 'git push x s-branch:refs/heads/s-pattern'
+check 'a branch outside the pattern needs a request' 'denied'
+interpret_as 2 '[]' "[$(x_range '["branch_push"]' '["main"]')]"
+prompt_event s_pat 'main push는 이제 하지 마'
+command_event s_pat 'git push x main'
+check 'a partial revocation holds the revoked branch push' 'denied'
+check 'a partial revocation shows the revoked part and the scope still in effect' \
+    '[[ "$out" == *"Revoked:\u000a- $x_key: branch_push; branches main\u000aScope still in effect:\u000a- $x_key: tag_push, tag_delete, branch_push; branches main; tags v1*\u000a- except $x_key: branch_push; branches main"* ]]'
+run_if_allowed s_pat 'git push -q x v1.2.4'
+check 'the rest of the range still pushes a matching tag given by its short name' \
+    '[ "$?" -eq 0 ] && remote_has "$xbare" refs/tags/v1.2.4 && ! remote_has "$xbare" refs/heads/v1.2.4'
+
+: > "$FAKE_INTERPRET"
+interpret_as 1 "[$(x_range '["tag_push"]')]" '[]' 'only commits that passed the tests'
+prompt_event s_uns 'X 태그 push는 테스트가 통과한 커밋만 해도 된다'
+command_event s_uns 'git push x refs/tags/v1.2.3'
+check 'a range with a condition the harness cannot check allows nothing' 'denied && [ ! -s "$state/s_uns/scope-rules" ]'
+check 'a range that is not accepted is shown with its condition' \
+    '[[ "$out" == *"User message 1 was not taken as a scope approval because the harness cannot check its condition: only commits that passed the tests"* ]]'
+
+: > "$FAKE_INTERPRET"
+printf '%s\n' '{"seq":1,"approved_requests":[],"directive":true,"ranges":[],"revocations":[],"unsupported":""}' >> "$FAKE_INTERPRET"
+verdict true 1 false
+prompt_event s_dir 'B 브랜치를 push해'
+run_if_allowed s_dir 'git push -q x feature:refs/heads/s-dir'
+check 'an instruction to push one branch runs it once' '[ "$?" -eq 0 ] && [ ! -s "$state/s_dir/scope-rules" ]'
+check 'an instruction without a range shows no scope' '[[ "$out" != *systemMessage* ]]'
+command_event s_dir 'git push x feature:refs/heads/s-dir'
+check 'the same instruction does not allow a second push' 'denied && [ -n "$(request_id)" ]'
+
+quiet 1
+prompt_event s_guide 'Tidy up the branches'
+command_event s_guide 'git push x main:refs/heads/g-one'
+g_first=$out
+command_event s_guide 'git push x main:refs/heads/g-two'
+check 'only the second request for the same repository explains how to approve a scope' \
+    'denied && [[ "$g_first" != *"another approval request for the same repository"* &&
+     "$out" == *"another approval request for the same repository"*"For this session you may push branches on $x_key."* ]]'
+
+: > "$FAKE_INTERPRET"
+interpret_as 1 "[$(x_range '["all"]')]" '[]'
+prompt_event s_res 'X 작업은 알아서 해'
+git -C "$repo" tag r-one main && git -C "$repo" tag r-two main && git -C "$repo" tag r-three main
+session_start() {  # session_start TOOL SESSION [SOURCE]
+    hook "$1" "$(printf '{"session_id":"%s",%s"hook_event_name":"SessionStart","cwd":%s%s}' "$2" \
+        "$([ "$1" = codex ] && printf '"turn_id":"t1",')" "$(printf '%s' "$repo" | quote)" "${3:+,\"source\":\"$3\"}")"
+}
+run_if_allowed s_res 'git push -q x refs/tags/r-one'
+session_start claude s_res compact
+run_if_allowed s_res 'git push -q x refs/tags/r-two'
+check 'a range survives a compaction' '[ "$?" -eq 0 ] && remote_has "$xbare" refs/tags/r-two'
+session_start claude s_res resume
+command_event s_res 'git push x refs/tags/r-three'
+check 'a resumed conversation ends the range' 'denied && ! remote_has "$xbare" refs/tags/r-three'
+
+: > "$FAKE_INTERPRET"
+interpret_as 1 "[$(x_range '["all"]')]" '[]'
+codex_bash() {  # codex_bash SESSION COMMAND
+    hook codex "$(printf '{"session_id":"%s","turn_id":"t1","hook_event_name":"PreToolUse","cwd":%s,"tool_name":"Bash","tool_input":{"command":%s}}' \
+        "$1" "$(printf '%s' "$repo" | quote)" "$(printf '%s' "$2" | quote)")"
+}
+hook codex "$(printf '{"session_id":"s_cdx","turn_id":"t1","hook_event_name":"UserPromptSubmit","cwd":%s,"prompt":"X 작업은 알아서 해"}' "$(printf '%s' "$repo" | quote)")"
+codex_bash s_cdx 'git push x refs/tags/r-three'
+c_before=$out
+session_start codex s_cdx
+codex_bash s_cdx 'git push x refs/tags/r-three'
+check 'a Codex start without a source ends the range' '[[ "$c_before" != *"\"permissionDecision\":\"deny\""* ]] && denied'
+unset FAKE_INTERPRET
 
 # --- Session start and status ------------------------------------------------------------------
 s_start() {  # s_start TOOL DIR
@@ -1059,7 +1426,7 @@ out=$(cd "$wrepo" && CLAUDE_CONFIG_DIR="$status_home" bash "$harness" status cla
 check 'status lists the registered hooks, script, reviewer models, rules and repository' \
     '[[ "$out" == *"hooks: registered for SessionStart UserPromptSubmit PreToolUse Stop"* &&
        "$out" == *"script: $status_home/hooks/agent-settings/agent-harness.sh"* &&
-       "$out" == *"models: approval opus, writing sonnet, classify haiku"* &&
+       "$out" == *"models: approval opus, interpret opus, writing sonnet, classify haiku"* &&
        "$out" == *"writing rules: $status_home/skills/writing-rules/SKILL.md"* && "$out" == *"is a Git repository"* &&
        "$out" == *"Not covered:"* ]]'
 printf '{"hooks":{"SessionStart":%s,"UserPromptSubmit":%s,"PreToolUse":%s}}\n' "$entry" "$entry" "$entry" > "$status_home/settings.json"

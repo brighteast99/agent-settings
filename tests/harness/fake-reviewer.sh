@@ -2,6 +2,8 @@
 # Stand-in for the reviewer CLI. Called as: fake-reviewer.sh TOOL SCHEMA_FILE MODEL < PROMPT
 # FAKE_REVIEW_MODE: ok (default), fail, slow, garbage, array, child
 # FAKE_REVIEW_RESPONSE: file whose content is returned in ok mode for approval decisions
+# FAKE_INTERPRET: file with one message interpretation (a JSON object starting with {"seq":N,) per line;
+#   messages without a line are answered as directives without ranges
 # FAKE_KIND: answer to response kind calls (default completion)
 # FAKE_REASONS: answer to approval request reason calls (default true)
 # FAKE_REVIEW_LOG: directory that receives the prompt and arguments of each call
@@ -20,6 +22,18 @@ if [ -n "$log" ]; then
     cp "$prompt" "$log/prompt.$n"
     printf '%s\n' "$@" > "$log/args.$n"
 fi
+
+interpret_review() {
+    local seq line out= separator=
+    for seq in $(sed -n 's/^=== Message \([0-9]*\)$/\1/p' "$prompt"); do
+        line=
+        [ -z "${FAKE_INTERPRET:-}" ] || line=$(grep -m 1 "^{\"seq\":$seq," "$FAKE_INTERPRET" 2> /dev/null)
+        [ -n "$line" ] || line="{\"seq\":$seq,\"approved_requests\":[],\"directive\":true,\"ranges\":[],\"revocations\":[],\"unsupported\":\"\"}"
+        out="$out$separator$line"
+        separator=,
+    done
+    printf '{"messages":[%s]}\n' "$out"
+}
 
 writing_review() {
     awk -v fmt="${FAKE_HUNK_FORMAT:-plain}" -v rule="${FAKE_RULE:-current_state}" '
@@ -57,7 +71,9 @@ writing_review() {
 
 case "${FAKE_REVIEW_MODE:-ok}" in
     ok)
-        if grep -q '"findings"' "${2:-/dev/null}" 2> /dev/null; then
+        if grep -q '"revocations"' "${2:-/dev/null}" 2> /dev/null; then
+            interpret_review
+        elif grep -q '"findings"' "${2:-/dev/null}" 2> /dev/null; then
             writing_review
         elif grep -q '"kind"' "${2:-/dev/null}" 2> /dev/null; then
             printf '{"kind":"%s"}\n' "${FAKE_KIND:-completion}"
