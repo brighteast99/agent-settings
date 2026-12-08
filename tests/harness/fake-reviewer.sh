@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Stand-in for the reviewer CLI. Called as: fake-reviewer.sh TOOL SCHEMA_FILE MODEL < PROMPT
 # FAKE_REVIEW_MODE: ok (default), fail, slow, garbage, array, child
-# FAKE_REVIEW_RESPONSE: file whose content is returned in ok mode for approval decisions
+# FAKE_REVIEW_RESPONSE: approval verdict returned in ok mode, for each operation (see operation_verdicts)
 # FAKE_INTERPRET: file with one message interpretation (a JSON object starting with {"seq":N,) per line;
 #   messages without a line are answered as directives without ranges
 # FAKE_KIND: answer to response kind calls (default completion)
-# FAKE_REASONS: answer to approval request reason calls (default true)
+# FAKE_REASONS: true (default) answers approval request reason calls with no request missing its reasons,
+#   false with every request of the prompt
 # FAKE_REVIEW_LOG: directory that receives the prompt and arguments of each call
 # FAKE_RULE: rule name of writing findings (default current_state)
 # FAKE_HUNK_FORMAT: how writing findings name the hunk: plain (default), suffix ("H3: path"), padded ("H03"), unknown ("H999")
@@ -33,6 +34,23 @@ interpret_review() {
         separator=,
     done
     printf '{"messages":[%s]}\n' "$out"
+}
+
+# A verdict file with "operations" is returned as it is. A verdict file without it holds one verdict
+# for the whole call ({"approved":...,"message":...,...}), which is copied to every "=== Operation N" of the prompt.
+operation_verdicts() {
+    local verdict message rest k ops= separator=
+    verdict=$(cat "$FAKE_REVIEW_RESPONSE")
+    case "$verdict" in
+        *'"operations"'*) printf '%s\n' "$verdict"; return ;;
+    esac
+    message=$(printf '%s' "$verdict" | sed -n 's/.*"message":\([^,}]*\).*/\1/p')
+    rest=$(printf '%s' "$verdict" | sed 's/"message":[^,}]*,\{0,1\}//; s/^{//')
+    for k in $(sed -n 's/^=== Operation \([0-9]*\)$/\1/p' "$prompt"); do
+        ops="$ops$separator{\"op\":$k,$rest"
+        separator=,
+    done
+    printf '{"message":%s,"operations":[%s]}\n' "${message:-0}" "$ops"
 }
 
 writing_review() {
@@ -77,10 +95,14 @@ case "${FAKE_REVIEW_MODE:-ok}" in
             writing_review
         elif grep -q '"kind"' "${2:-/dev/null}" 2> /dev/null; then
             printf '{"kind":"%s"}\n' "${FAKE_KIND:-completion}"
-        elif grep -q '"reasons_given"' "${2:-/dev/null}" 2> /dev/null; then
-            printf '{"reasons_given":%s}\n' "${FAKE_REASONS:-true}"
+        elif grep -q '"missing"' "${2:-/dev/null}" 2> /dev/null; then
+            if [ "${FAKE_REASONS:-true}" = true ]; then
+                printf '{"missing":[]}\n'
+            else
+                printf '{"missing":[%s]}\n' "$(grep -o '^{"id":"R-[0-9a-f]*"' "$prompt" | sed 's/^{"id"://' | paste -sd, -)"
+            fi
         elif [ -n "${FAKE_REVIEW_RESPONSE:-}" ]; then
-            cat "$FAKE_REVIEW_RESPONSE"
+            operation_verdicts
         else
             printf '{"ok":true}\n'
         fi

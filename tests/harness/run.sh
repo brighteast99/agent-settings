@@ -495,8 +495,8 @@ command_event local_fingerprint 'git reset --hard'
 check 'an earlier deletion request also expires when the content at the same path changes' \
     'denied && [ -n "$(request_id)" ] && [ "$(request_id)" != "$request" ]'
 
-# An approval request holds its ID, the operation facts and how to approve it, and says nothing
-# about how the harness read earlier user messages.
+# After a latest message without an approval or instruction, an approval request holds its ID, the
+# operation facts and how to approve it, and says nothing about how the harness read earlier user messages.
 prompt_event form 'Push main to origin EARLIER_APPROVAL_SENTINEL'
 verdict true 1 false
 command_event form 'git push origin main'
@@ -504,7 +504,8 @@ check 'the earlier message approves its own push' '[ "$out" = "{}" ]'
 prompt_event form 'Tidy up the branches'
 printf '{"approved":false,"message":0,"scope_changed":false,"request_id":"","version_named":false,"pin_format_decided":false,"reason":"VERDICT_REASON_SENTINEL"}\n' \
     > "$FAKE_REVIEW_RESPONSE"
-command_event form 'git push --force origin feature'
+printf '{"seq":2,"approved_requests":[],"directive":false,"ranges":[],"revocations":[],"unsupported":""}\n' > "$scratch/form-interpret.jsonl"
+FAKE_INTERPRET="$scratch/form-interpret.jsonl" command_event form 'git push --force origin feature'
 form_id=$(request_id)
 check 'a request holds its ID, facts and approval method without the verdict reason or earlier messages' \
     'denied && [ -n "$form_id" ] && [[ "$out" == *"[remote change]"* && "$out" == *"Wait for the user to approve"* ]] &&
@@ -1385,6 +1386,185 @@ c_before=$out
 session_start codex s_cdx
 codex_bash s_cdx 'git push x refs/tags/r-three'
 check 'a Codex start without a source ends the range' '[[ "$c_before" != *"\"permissionDecision\":\"deny\""* ]] && denied'
+
+# --- Per-operation approval ----------------------------------------------------------------------
+# Each protected operation of a call is judged on its own: a held call names the approved operations
+# for a separate run, and only the refused ones get a request.
+export FAKE_REVIEW_LOG="$scratch/per-op-log"
+request_count() { printf '%s' "$out" | grep -o 'R-[0-9a-f]\{12\}' | sort -u | grep -c .; }
+op_verdict() {  # op_verdict OP APPROVED: one entry of a per-operation verdict
+    printf '{"op":%s,"approved":%s,"scope_changed":false,"request_id":"","version_named":false,"pin_format_decided":false,"reason":"REASON_SENTINEL_%s"}' \
+        "$1" "$2" "$2"
+}
+new_branch() {  # new_branch NAME: a branch with a commit that no other branch keeps
+    git -C "$repo" update-ref "refs/heads/$1" "$(git -C "$repo" commit-tree -p main -m "$1" "main^{tree}")"
+}
+new_branch p-main && new_branch p-gone
+: > "$FAKE_INTERPRET"
+printf '{"message":1,"operations":[%s,%s]}\n' "$(op_verdict 1 true)" "$(op_verdict 2 false)" > "$FAKE_REVIEW_RESPONSE"
+prompt_event p_a 'Push p-main to origin'
+p_remote=$(git -C "$bare" show-ref)
+run_if_allowed p_a 'git push -q origin p-main && git branch -D p-gone'
+p_request=$(request_id)
+check 'a call with an approved and a refused operation is held with a request for the refused one only' \
+    'denied && [ "$(request_count)" -eq 1 ] && [[ "$out" == *"Approval request $p_request\u000a"*p-gone* ]] &&
+     [[ "$out" == *"Approved and can run separately in this response:\u000a- "*p-main* ]] &&
+     [ "$(git -C "$bare" show-ref)" = "$p_remote" ] && git -C "$repo" rev-parse -q --verify p-gone > /dev/null'
+check 'the request carries the reviewer reason on one line and the agent is told to pass it on' \
+    '[[ "$out" == *"\u000aNot approved: REASON_SENTINEL_false\u000a"* && "$out" != *REASON_SENTINEL_true* &&
+       "$out" == *"Also tell the user the reason on each \\\"Not approved\\\" line."* ]]'
+check 'one approval reviewer call judges both operations' \
+    '[ "$(approval_count)" -eq 1 ] && [ "$(grep -c "^=== Operation" "$(approval_prompts | tail -n 1)")" -eq 2 ]'
+verdict true 1 false
+run_if_allowed p_a 'git push -q origin p-main'
+check 'the approved operation runs on its own in the same response without another review' \
+    '[ "$?" -eq 0 ] && [ "$(git -C "$bare" rev-parse refs/heads/p-main)" = "$(git -C "$repo" rev-parse p-main)" ] &&
+     [ "$(approval_count)" -eq 1 ]'
+command_event p_a 'git push origin p-main'
+check 'the approved operation does not run a second time' 'denied && [[ "$out" == *"Approval request R-"* ]]'
+verdict false 1 false
+command_event p_a 'git branch -D p-gone'
+check 'the refused operation on its own is named by the same request' 'denied && [ "$(request_id)" = "$p_request" ] && [[ "$out" != *"Not approved"* ]]'
+prompt_event p_a "Approve $p_request"
+run_if_allowed p_a 'git branch -D p-gone'
+check 'the refused operation runs after the user approves its request ID' \
+    '[ "$?" -eq 0 ] && ! git -C "$repo" rev-parse -q --verify p-gone > /dev/null'
+
+: > "$FAKE_INTERPRET"
+interpret_as 1 "[$(x_range '["tag_push"]')]" '[]'
+new_branch p-two && git -C "$repo" tag p-tag main
+prompt_event p_s 'You may push tags to X'
+command_event p_s 'git branch -D p-two'
+p_two=$(request_id)
+prompt_event p_s "Approve $p_two"
+p_before=$(approval_count)
+run_if_allowed p_s 'git push -q x refs/tags/p-tag && git branch -D p-two'
+check 'a scope operation and a request ID operation run together without a request' \
+    '[ "$?" -eq 0 ] && [ -n "$p_two" ] && remote_has "$xbare" refs/tags/p-tag &&
+     ! git -C "$repo" rev-parse -q --verify p-two > /dev/null && [ "$(approval_count)" -eq "$p_before" ]'
+
+: > "$FAKE_INTERPRET"
+interpret_as 1 "[$(x_range '["tag_push"]')]" '[]'
+new_branch p-three && new_branch p-c1 && new_branch p-c2 && git -C "$repo" tag p-ctag main
+prompt_event p_c 'You may push tags to X'
+command_event p_c 'git branch -D p-three'
+p_three=$(request_id)
+printf '{"seq":2,"approved_requests":["%s"],"directive":true,"ranges":[],"revocations":[],"unsupported":""}\n' "$p_three" >> "$FAKE_INTERPRET"
+prompt_event p_c "Approve $p_three, and push p-c1 and p-c2 to origin"
+verdict true 2 false
+p_before=$(approval_count)
+run_if_allowed p_c 'git push -q x refs/tags/p-ctag && git branch -D p-three && git push -q origin p-c1 && git push -q origin p-c2'
+p_status=$?
+p_prompt=$(approval_prompts | tail -n 1)
+check 'a call with scope, request ID and instruction operations runs after one review of the instructed ones' \
+    '[ "$p_status" -eq 0 ] && [ "$(approval_count)" -eq $((p_before + 1)) ] && remote_has "$bare" refs/heads/p-c2 &&
+     [ "$(grep -c "^=== Operation" "$p_prompt")" -eq 2 ] && grep -q p-c1 "$p_prompt" && grep -q p-c2 "$p_prompt" &&
+     ! sed -n "/^Operations to judge$/,/^Current local branch tips$/p" "$p_prompt" | grep -q -e p-three -e p-ctag'
+
+# A request is kept per operation, so an operation run with another one and on its own is the same.
+mkdir -p "$repo/p-dir" && printf 'kept\n' > "$repo/p-dir/untracked.txt" && new_branch p-four
+command_event p_same 'rm -rf p-dir && git push origin p-four'
+p_both=$out
+command_event p_same 'rm -rf p-dir'
+check 'a recursive delete run with a push and on its own has the same request' \
+    '[ "$(out=$p_both; request_count)" -eq 2 ] && [[ "$p_both" == *"$(request_id)"* ]]'
+d_bash p_dep 'npm install dayjs && npm install left-pad'
+p_both=$out
+d_bash p_dep 'npm install dayjs'
+check 'a dependency change made with another one and on its own has the same request' \
+    '[ "$(out=$p_both; request_count)" -eq 2 ] && [[ "$p_both" == *"$(request_id)"* ]]'
+
+: > "$FAKE_INTERPRET"
+new_branch p-m1 && new_branch p-m2
+printf '{"message":1,"operations":[%s]}\n' "$(op_verdict 1 true)" > "$FAKE_REVIEW_RESPONSE"
+prompt_event p_miss 'Push p-m1 and p-m2 to origin'
+command_event p_miss 'git push origin p-m1 && git push origin p-m2'
+check 'a verdict that leaves out an operation holds every operation it was to judge' \
+    'denied && [ "$(request_count)" -eq 2 ] && [[ "$out" != *"Approved and can run separately"* ]]'
+
+# The reason why an operation is not approved is shown only after a message with an approval or instruction.
+: > "$FAKE_INTERPRET"
+prompt_event p_fail 'Push p-four to origin'
+FAKE_REVIEW_MODE=fail command_event p_fail 'git push origin p-four'
+check 'a review that cannot run is given as the reason' \
+    'denied && [[ "$out" == *"\u000aNot approved: The approval review could not be completed.\u000a"* ]]'
+p_long=$(printf '가%.0s' $(seq 350))
+printf '{"approved":false,"message":1,"scope_changed":false,"request_id":"","version_named":false,"pin_format_decided":false,"reason":"%s"}\n' \
+    "$p_long" > "$FAKE_REVIEW_RESPONSE"
+prompt_event p_long 'Push p-four to origin'
+command_event p_long 'git push origin p-four'
+check 'a long reason is cut to 300 characters without splitting a character' \
+    'denied && [[ "$out" == *"\u000aNot approved: $(printf "가%.0s" $(seq 300))\u000a"* ]]'
+quiet 1
+prompt_event p_ido 'Tidy up the branches'
+command_event p_ido 'git push origin p-four'
+p_first=$(request_id)
+check 'a request after a message without an approval or instruction has no reason' \
+    'denied && [ -n "$p_first" ] && [[ "$out" != *"Not approved"* && "$out" != *REASON_SENTINEL* ]]'
+command_event p_ido 'git push origin p-four:refs/heads/p-other'
+p_second=$(request_id)
+prompt_event p_ido "Approve $p_first"
+p_before=$(approval_count)
+command_event p_ido 'git push origin p-four:refs/heads/p-other'
+check 'a request after a message that approved only another request names that request' \
+    'denied && [ "$(request_id)" = "$p_second" ] && [ "$(approval_count)" -eq "$p_before" ] &&
+     [[ "$out" == *"\u000aNot approved: The latest message approved only $p_first.\u000a"* ]]'
+git -C "$repo" update-ref refs/heads/p-four "$(git -C "$repo" commit-tree -p p-four -m p-four-next "main^{tree}")"
+command_event p_ido 'git push origin p-four'
+check 'a request whose effect changed after its ID was approved says so' \
+    'denied && [[ "$out" == *"\u000aNot approved: The expected effect changed after $p_first was approved.\u000a"* ]]'
+
+# --- Final message of the previous response -------------------------------------------------------
+# A user message is judged with the final message of the response before it, and with no other
+# agent message or earlier user message.
+block_of() { sed -n "/^=== Message $1\$/,/^Message (JSON)\$/p" "$2" | tr '\n' '|'; }
+new_branch p-r1
+quiet 1 2 3
+prompt_event r_a 'USER_ONE_SENTINEL start the release'
+prompt_event r_a 'Carry on'
+command_event r_a 'git push origin p-r1'
+check 'a message after a response that ended without a Stop event has an empty final message' \
+    '[[ "$(block_of 2 "$(interp_prompts | tail -n 1)")" == *"Final message of the previous response (data)|<<<||>>>|"* ]]'
+stop_event r_a 'EARLIER_REPLY_SENTINEL'
+prompt_event r_a 'USER_THREE_SENTINEL go on'
+command_event r_a 'git push origin p-r1'
+stop_event r_a 'Remaining: push p-r1 to origin. LIST_SENTINEL'
+prompt_event r_a '할 거 다 해'
+verdict true 4 false
+command_event r_a 'git push origin p-r1'
+r_interp=$(interp_prompts | tail -n 1)
+r_approval=$(approval_prompts | tail -n 1)
+check 'the interpretation of a message gets the final message of the response before it only' \
+    '[ "$out" = "{}" ] && grep -q LIST_SENTINEL "$r_interp" && grep -q "할 거 다 해" "$r_interp" &&
+     ! grep -q -e EARLIER_REPLY_SENTINEL -e USER_THREE_SENTINEL -e USER_ONE_SENTINEL "$r_interp"'
+check 'the approval reviewer gets the latest message and the final message before it only' \
+    'grep -q LIST_SENTINEL "$r_approval" && grep -q "할 거 다 해" "$r_approval" &&
+     ! grep -q -e EARLIER_REPLY_SENTINEL -e USER_THREE_SENTINEL -e USER_ONE_SENTINEL "$r_approval"'
+stop_event r_long "HEAD_SENTINEL$(printf '%9000s' '' | tr ' ' x)TAIL_SENTINEL"
+check 'only the last 8000 bytes of a long final message are kept' \
+    '[ "$(wc -c < "$state/r_long/reply.0" | tr -d " ")" -eq 8000 ] && grep -q TAIL_SENTINEL "$state/r_long/reply.0" &&
+     ! grep -q HEAD_SENTINEL "$state/r_long/reply.0"'
+
+# The reasons of all the requests that a final message presents are checked in one reviewer call.
+reason_prompts() { grep -l '^An assistant asked the user to approve the operations' "$FAKE_REVIEW_LOG"/prompt.* 2> /dev/null | by_number; }
+new_branch p-q1 && new_branch p-q2 && new_branch p-q3
+q_ids=
+for b in p-q1 p-q2 p-q3; do
+    command_event q_a "git push origin $b"
+    q_ids="$q_ids $(request_id)"
+done
+q_before=$(reason_prompts | wc -l | tr -d ' ')
+q_message=
+for id in $q_ids; do
+    q_message="${q_message}Approval request $id: push a release branch to origin because the release step needs it."$'\n'
+done
+stop_event q_a "$q_message"
+check 'three requests presented with their reasons end the response after one reason check' \
+    '! stopped && [ "$(printf "%s\n" $q_ids | sort -u | grep -c .)" -eq 3 ] &&
+     [ "$(reason_prompts | wc -l | tr -d " ")" -eq $((q_before + 1)) ] &&
+     [ "$(grep -c "^{\"id\":\"R-" "$(reason_prompts | tail -n 1)")" -eq 3 ]'
+rm -rf -- "$repo/p-dir"
+verdict true 1 false
 unset FAKE_INTERPRET
 
 # --- Session start and status ------------------------------------------------------------------
