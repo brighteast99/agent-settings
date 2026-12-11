@@ -285,23 +285,37 @@ check 'local branch rename needs no remote approval' '[ "$out" = "{}" ]'
 
 export AGENT_SETTINGS_REVIEWER="$fake" FAKE_REVIEW_LOG="$scratch/approval-log"
 export FAKE_REVIEW_RESPONSE="$scratch/approval.json"
-# verdict APPROVED MESSAGE SCOPE_CHANGED [REQUEST_ID [VERSION_NAMED [PIN_FORMAT_DECIDED]]]
+# verdict APPROVED MESSAGE SCOPE_CHANGED: the verdict of the stand-in approval reviewer for every operation.
 verdict() {
-    printf '{"approved":%s,"message":%s,"scope_changed":%s,"request_id":%s,"version_named":%s,"pin_format_decided":%s,"reason":"fixture verdict"}\n' \
-        "$1" "$2" "$3" "$(printf '%s' "${4:-}" | quote)" "${5:-false}" "${6:-false}" > "$FAKE_REVIEW_RESPONSE"
+    printf '{"approved":%s,"message":%s,"scope_changed":%s,"reason":"fixture verdict"}\n' \
+        "$1" "$2" "$3" > "$FAKE_REVIEW_RESPONSE"
 }
-request_id() { printf '%s' "$out" | grep -o 'Approval request R-[0-9a-f]*' | head -n 1 | sed 's/.* //'; }
+request_id() { printf '%s' "$out" | grep -o 'Approval request #[0-9]*' | head -n 1 | sed 's/.* //'; }
 prompt_event approval 'Implement it'
 verdict false 0 false
 command_event approval 'git push origin main'
-request=$(printf '%s' "$out" | sed -n 's/.*Approval request \(R-[0-9a-f]*\).*/\1/p')
+request=$(printf '%s' "$out" | sed -n 's/.*Approval request \(#[0-9]*\).*/\1/p')
 check 'implementation approval results in a request' 'denied && [ -n "$request" ]'
+prompt_event numbered 'Tidy up the branches'
+command_event numbered 'git push origin main'
+n_id=$(request_id)
+check 'requests are numbered in the session and say that agreeing is enough' \
+    'denied && [ "$n_id" = "#1" ] && [[ "$out" == *"Agreeing is enough; naming #1 is optional."* ]]'
+n_before=$(ls "$scratch/approval-log" 2> /dev/null | grep -c '^prompt\.')
+prompt_event numbered "${n_id#\#}번 승인"
+command_event numbered 'git push origin main'
+check 'a request number written as "N번" approves the request without a reviewer call' \
+    '[ "$out" = "{}" ] && [ "$(ls "$scratch/approval-log" | grep -c "^prompt\.")" -eq "$n_before" ]'
+eval "$(sed -n '/^names_request() {/,/^}/p' "$harness")"
+check 'a final message names a request by its whole number' \
+    'names_request "see #1." "#1" && names_request "1번 요청" "#1" && ! names_request "see #12" "#1" && ! names_request "#21" "#1"'
 prompt_event approval "Approve $request only for this push"
-verdict true 2 false "$request"
+verdict true 2 false
 command_event approval 'git push origin main'
 check 'a later approval for the identical request allows the push' '[ "$out" = "{}" ]'
 command_event approval 'git push origin main'
 check 'a used approval cannot run the same push again' 'denied && [ -n "$(request_id)" ] && [ "$(request_id)" != "$request" ]'
+verdict false 2 false
 command_event approval 'gh pr create --repo sample/project --head feature --base main --draft --body ASSISTANT_BODY_SENTINEL'
 check 'push approval does not carry over to PR creation' 'denied && [[ "$out" == *"source=feature; base=main; draft=true"* ]]'
 check 'approval reviewer gets user prompts, request and prior grants without assistant text or PR body' \
@@ -318,10 +332,10 @@ check 'an approved push updates the expected ref on the fixture remote' \
     '[ "$?" -eq 0 ] && [ "$(git -C "$bare" rev-parse refs/heads/approved-fixture)" = "$(git -C "$repo" rev-parse main)" ]'
 
 command_event pr_drift 'gh pr close 7 --repo sample/project'
-request=$(printf '%s' "$out" | sed -n 's/.*Approval request \(R-[0-9a-f]*\).*/\1/p')
+request=$(printf '%s' "$out" | sed -n 's/.*Approval request \(#[0-9]*\).*/\1/p')
 check 'a PR approval request identifies and records the PR state' 'denied && [ -n "$request" ] && [[ "$out" == *"fixture-head"* ]]'
 prompt_event pr_drift "Approve $request"
-verdict true 1 false "$request"
+verdict true 1 false
 FAKE_PR_STATE=CLOSED command_event pr_drift 'gh pr close 7 --repo sample/project'
 check 'an intervening PR state change invalidates the earlier request' 'denied && [ -n "$(request_id)" ] && [ "$(request_id)" != "$request" ]'
 
@@ -337,9 +351,9 @@ check 'a batch approval cannot be reused as a standalone PR approval' 'denied &&
 prompt_event moot 'Tidy up the branches'
 verdict false 0 false
 command_event moot 'git push origin main'
-moot_first=$(printf '%s' "$out" | sed -n 's/.*Approval request \(R-[0-9a-f]*\).*/\1/p')
+moot_first=$(printf '%s' "$out" | sed -n 's/.*Approval request \(#[0-9]*\).*/\1/p')
 prompt_event moot "Approve $moot_first"
-verdict true 2 false "$moot_first"
+verdict true 2 false
 command_event moot 'git status && git push origin main'
 check 'an approval covers a retry that adds an unprotected command' '[ "$out" = "{}" ]'
 hook claude "$(printf '{"session_id":"moot","hook_event_name":"Stop","cwd":%s,"last_assistant_message":"Done."}' "$(printf '%s' "$repo" | quote)")"
@@ -365,7 +379,7 @@ printf '%s %s\n' "$reuse_seq" "$reuse_digest" > "$state/reuse/request.$reuse_fir
 command_event reuse 'git push origin main'
 check 'a request file without the target key is still reused' 'denied && [ "$(request_id)" = "$reuse_first" ]'
 prompt_event reuse "Approve $reuse_first"
-verdict true 3 false "$reuse_first"
+verdict true 3 false
 command_event reuse 'git status && git push origin main'
 check 'an approval of a request file without the target key still applies' '[ "$out" = "{}" ]'
 
@@ -391,11 +405,15 @@ check 'a deletion that would lose another commit gets a new request' \
 hook claude "$(printf '{"session_id":"supersede","hook_event_name":"Stop","cwd":%s,"last_assistant_message":"Approval request %s deletes doomed."}' \
     "$(printf '%s' "$repo" | quote)" "$supersede_new")"
 check 'the replaced request is not asked for at Stop' '[[ "$out" != *"$supersede_old"* && "$out" != *"decision"* ]]'
+# The request for the operation now lists another commit than the replaced one, so the approval reviewer
+# compares the two requests; here it refuses.
 prompt_event supersede "Approve $supersede_old"
-verdict true 2 false "$supersede_old"
+verdict false 2 false
 command_event supersede 'git branch -D doomed'
-check 'an approval of the replaced request does not delete the branch' \
-    'denied && [ "$(request_id)" = "$supersede_new" ] && git -C "$repo" rev-parse -q --verify refs/heads/doomed > /dev/null'
+check 'an approval of the replaced request goes to the reviewer with both requests and does not delete the branch' \
+    'denied && [ "$(request_id)" = "$supersede_new" ] && git -C "$repo" rev-parse -q --verify refs/heads/doomed > /dev/null &&
+     grep -q "^Approval request for this operation: $supersede_new\$" "$(approval_prompts | tail -n 1)" &&
+     grep -q "\"id\":\"$supersede_old\"" "$(approval_prompts | tail -n 1)"'
 git -C "$repo" update-ref -d refs/heads/doomed
 
 stop_event() {
@@ -408,22 +426,18 @@ verdict false 0 false
 command_event why 'git push origin main'
 why_first=$(request_id)
 check 'the approval request asks for the reasons the operation is needed' \
-    'denied && [[ "$out" == *"why it is needed now"* && "$out" == *"counts as not delivered"* ]]'
+    'denied && [[ "$out" == *"why it is needed now"* && "$out" != *"not delivered"* ]]'
 FAKE_REASONS=false stop_event why "Approval request $why_first: push main to origin."
 check 'a request shown without its reasons blocks the response once' \
     'stopped && [[ "$out" == *"$why_first was not shown to the user with the reasons it is needed"* ]]'
 check 'the reason check gets the final message and the request facts' \
     'grep -l "^An assistant asked the user to approve the operations" "$FAKE_REVIEW_LOG"/prompt.* | xargs grep -l "push main to origin." | xargs grep -q "$why_first"'
 FAKE_REASONS=false stop_event why "Approval request $why_first: push main to origin."
-check 'a request still shown without its reasons is recorded as not delivered' '! stopped && [[ "$out" == *"$why_first was not delivered"* ]]'
+check 'a request still shown without its reasons does not block a second time' '! stopped && [[ "$out" != *"not delivered"* ]]'
 prompt_event why "Approve $why_first"
-verdict true 2 false "$why_first"
+verdict true 2 false
 command_event why 'git push origin main'
-why_second=$(request_id)
-check 'a reply cannot approve the undelivered request, and the retry gets a new one' \
-    'denied && [ -n "$why_second" ] && [ "$why_second" != "$why_first" ]'
-stop_event why "Approval request $why_second: push main to origin, the last step of the branch cleanup, so that the remote has the tidied main."
-check 'a request shown with its reasons lets the response end' '! stopped'
+check 'the user can still approve that request' '[ "$out" = "{}" ]'
 
 prompt_event whyfail 'Tidy up the branches'
 verdict false 0 false
@@ -487,9 +501,9 @@ verdict true 2 false
 FAKE_REVIEW_MODE=fail command_event malformed 'git push origin main'
 check 'a reviewer execution failure holds the call' 'denied && [ -n "$(request_id)" ]'
 command_event local_fingerprint 'git reset --hard'
-request=$(printf '%s' "$out" | sed -n 's/.*Approval request \(R-[0-9a-f]*\).*/\1/p')
+request=$(printf '%s' "$out" | sed -n 's/.*Approval request \(#[0-9]*\).*/\1/p')
 prompt_event local_fingerprint "Approve $request"
-verdict true 1 false "$request"
+verdict true 1 false
 printf 'new content in the same file\n' >> "$repo/stashed.txt"
 command_event local_fingerprint 'git reset --hard'
 check 'an earlier deletion request also expires when the content at the same path changes' \
@@ -502,7 +516,7 @@ verdict true 1 false
 command_event form 'git push origin main'
 check 'the earlier message approves its own push' '[ "$out" = "{}" ]'
 prompt_event form 'Tidy up the branches'
-printf '{"approved":false,"message":0,"scope_changed":false,"request_id":"","version_named":false,"pin_format_decided":false,"reason":"VERDICT_REASON_SENTINEL"}\n' \
+printf '{"approved":false,"message":0,"scope_changed":false,"reason":"VERDICT_REASON_SENTINEL"}\n' \
     > "$FAKE_REVIEW_RESPONSE"
 printf '{"seq":2,"approved_requests":[],"directive":false,"ranges":[],"revocations":[],"unsupported":""}\n' > "$scratch/form-interpret.jsonl"
 FAKE_INTERPRET="$scratch/form-interpret.jsonl" command_event form 'git push --force origin feature'
@@ -739,7 +753,7 @@ rm -f -- "$wrepo/docs/codex.md"
 w_prompt seen 'Write the notes and push main'
 printf 'Seen note. VIOLATION\n' > "$wrepo/docs/seen.md"
 w_bash seen 'git push origin main'
-seen_request=$(printf '%s' "$out" | grep -o 'Approval request R-[0-9a-f]*' | head -n 1 | sed 's/.* //')
+seen_request=$(printf '%s' "$out" | grep -o 'Approval request #[0-9]*' | head -n 1 | sed 's/.* //')
 w_stop seen "The push waits for approval request $seen_request."
 seen_id=$(finding_id)
 check 'a completion block names the finding IDs to include in a question' \
@@ -846,17 +860,17 @@ w_prompt w5 'Push main'
 export FAKE_REVIEW_RESPONSE="$scratch/approval.json"
 verdict false 0 false
 w_bash w5 'git push origin main'
-relay_id=$(printf '%s' "$out" | sed -n 's/.*Approval request \(R-[0-9a-f]*\).*/\1/p')
+relay_id=$(printf '%s' "$out" | sed -n 's/.*Approval request \(#[0-9]*\).*/\1/p')
 w_stop w5 'I could not push.'
 check 'an approval request missing from the final message blocks the response once' \
     'blocked_stop && [ -n "$relay_id" ] && [[ "$out" == *"$relay_id was not shown"* ]]'
 w_stop w5 'I could not push.'
-check 'the response then ends and the request counts as not delivered' '! blocked_stop && [[ "$out" == *"$relay_id was not delivered"* ]]'
+check 'the response then ends without another block' '! blocked_stop && [[ "$out" != *"not delivered"* ]]'
 w_bash w5 'git push origin main'
-relay_retry=$(printf '%s' "$out" | grep -o 'Approval request R-[0-9a-f]*' | head -n 1 | sed 's/.* //')
+relay_retry=$(printf '%s' "$out" | grep -o 'Approval request #[0-9]*' | head -n 1 | sed 's/.* //')
 w_stop w5 "Approval request $relay_retry: push main to origin, the last step of the release, so that the remote has the new commit. Approve?"
-check 'the retry gets a new request, and a final message with it ends normally' \
-    '[ -n "$relay_retry" ] && [ "$relay_retry" != "$relay_id" ] && [ "$out" = "{}" ]'
+check 'a retry presents the same request, and a final message with it ends normally' \
+    '[ -n "$relay_retry" ] && [ "$relay_retry" = "$relay_id" ] && [ "$out" = "{}" ]'
 args_of() { printf '%s' "${1%/prompt.*}/args.${1##*.}"; }
 check 'each call kind passes its model to the reviewer' \
     '[ "$(sed -n 3p "$(args_of "$(approval_prompts | tail -n 1)")")" = opus ] &&
@@ -891,7 +905,7 @@ rm -f -- "$wrepo/docs/au1.md"
 # --- GitHub posts -----------------------------------------------------------------------------
 verdict false 0 false
 pr='gh pr create --repo sample/project --head feature --base main --title "Retry failed uploads"'
-requested() { [[ "$out" == *"Approval request R-"* ]]; }
+requested() { [[ "$out" == *"Approval request #"* ]]; }
 w_prompt w6 'Open a PR for the retry change'
 approvals_before=$(approval_prompts | wc -l)
 w_bash w6 "$pr --body 'As discussed above, it now works like before. VIOLATION'"
@@ -964,7 +978,7 @@ d_stop() { d_event "$1" Stop ",\"last_assistant_message\":$(printf '%s' "$2" | q
 d_edit() {  # d_edit SESSION FILE OLD NEW
     d_event "$1" PreToolUse ",\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":$(printf '%s' "$dproj/$2" | quote),\"old_string\":$(printf '%s' "$3" | quote),\"new_string\":$(printf '%s' "$4" | quote)}"
 }
-request_id() { printf '%s' "$out" | grep -o 'Approval request R-[0-9a-f]*' | head -n 1 | sed 's/.* //'; }
+request_id() { printf '%s' "$out" | grep -o 'Approval request #[0-9]*' | head -n 1 | sed 's/.* //'; }
 has() { [[ "$out" == *"$1"* ]]; }
 
 d_edit d1 package.json '"lodash": "^4.17.0"' '"lodash": "^4.17.20"'
@@ -997,37 +1011,40 @@ done
 d_edit d1 .nvmrc 20 23
 check 'Node.js requests also show the latest LTS version' 'denied && has "Latest LTS version: v22.12.0"'
 d_edit d1 .github/workflows/ci.yml 'actions/checkout@v3' 'actions/checkout@v4'
-check 'a CI action request shows the tag and commit SHA of both versions and asks how to pin' \
-    'denied && has "actions/checkout (GitHub Actions)" && has "tag v4 = commit cccccccccccccccccccccccccccccccccccccc42" &&
+check 'a CI action request shows the tag and commit SHA of both versions and does not ask how to pin' \
+    'denied && has "actions/checkout (GitHub Actions)" && has "Pinning: tag v4 = commit cccccccccccccccccccccccccccccccccccccc42." &&
      has "Latest stable version: v4.2.2 (commit cccccccccccccccccccccccccccccccccccccc42)" &&
-     has "by version tag or by commit SHA; ask the user" && has "major version changes from 3 to 4"'
+     ! has "ask the user" && ! has "whether to pin" && has "major version changes from 3 to 4"'
 d_edit d1 Dockerfile 'node:18-alpine' 'node:20-alpine'
-check 'a container image request shows the tag and digest, skips pre-release tags and asks how to pin' \
-    'denied && has "Latest stable version: 22.11.0-alpine (digest sha256:a2211)" && has "tag 20-alpine = digest sha256:a20" &&
-     has "older than the latest stable version 22.11.0-alpine" && has "by version tag or by digest"'
+check 'a container image request shows the tag and digest, skips pre-release tags and does not ask how to pin' \
+    'denied && has "Latest stable version: 22.11.0-alpine (digest sha256:a2211)" && has "Pinning: tag 20-alpine = digest sha256:a20." &&
+     has "older than the latest stable version 22.11.0-alpine" && ! has "ask the user" && ! has "whether to pin"'
 
-verdict true 1 false '' false false
+verdict true 1 false
 d_prompt d2 'lodash를 최신으로 올려'
 d_bash d2 'npm install lodash@latest'
 check 'an instruction to update to the latest version allows an update within the major version' '[ "$out" = "{}" ]'
+# Whether the user saw a new major version or an older version is judged by the approval reviewer,
+# which gets those facts and the rule for them; here it refuses.
+dep_prompt() { grep -l '^Judge, for each operation' "$FAKE_REVIEW_LOG"/prompt.* 2> /dev/null | by_number | tail -n 1; }
+verdict false 1 false
 d_prompt d3 'chalk를 최신으로 올려'
 d_bash d3 'npm install chalk@latest'
-check 'the same instruction holds a major version change and shows it' \
-    'denied && has "major version changes from 4 to 5"'
+check 'a major version change reaches the approval reviewer with the fact and the rule' \
+    'denied && has "major version changes from 4 to 5" && grep -q "major version changes from 4 to 5" "$(dep_prompt)" &&
+     grep -q "needs the user to have" "$(dep_prompt)"'
 d_prompt d4 'lodash 최신으로 올려'
 d_bash d4 'npm install lodash@4.17.20'
-check 'the same instruction holds a version older than the latest stable one' 'denied && has "older than the latest stable version 4.17.21"'
-verdict true 1 false '' true false
+check 'a version older than the latest stable one reaches the approval reviewer with the fact' \
+    'denied && has "older than the latest stable version 4.17.21" && grep -q "older than the latest stable version 4.17.21" "$(dep_prompt)"'
+verdict true 1 false
 d_prompt d5 'lodash를 4.17.20으로 맞춰'
 d_bash d5 'npm install lodash@4.17.20'
 check 'an instruction that names the version allows it' '[ "$out" = "{}" ]'
 
 d_prompt d6 'actions/checkout을 v4로 올려'
 d_edit d6 .github/workflows/ci.yml 'actions/checkout@v3' 'actions/checkout@v4'
-check 'a CI action is held until the user chooses how to pin it' 'denied && has "Ask the user whether to pin each container image and CI action"'
-verdict true 1 false '' true true
-d_edit d6 .github/workflows/ci.yml 'actions/checkout@v3' 'actions/checkout@v4'
-check 'the action passes once the pinning format is chosen' '[ "$out" = "{}" ]'
+check 'a CI action that the instruction names runs without a pinning question' '[ "$out" = "{}" ]'
 
 verdict false 0 false
 d_prompt d7 'Add a date library'
@@ -1038,12 +1055,11 @@ check 'a dependency request shown without its reasons blocks the response once' 
     'blocked_stop && [ -n "$first_request" ] && has "with the reasons it is needed" && has "because <purpose> needs it"'
 check 'the dependency reason check gets the final message and the dependency criteria' 'grep -l "^For dependency changes, the message must also" "$FAKE_REVIEW_LOG"/prompt.* | xargs grep -q "add dayjs. Approve?"'
 FAKE_REASONS=false d_stop d7 "Approval request $first_request: add dayjs. Approve?"
-check 'a request still without reasons is recorded as not delivered' '! blocked_stop && has "$first_request was not delivered"'
+check 'a request still without reasons does not block a second time' '! blocked_stop && ! has "not delivered"'
 d_prompt d7 "Approve $first_request"
-verdict true 2 false "$first_request"
+verdict true 2 false
 d_bash d7 'npm install dayjs'
-check 'a reply cannot approve an undelivered request, and the retry gets a new request' \
-    'denied && [ -n "$(request_id)" ] && [ "$(request_id)" != "$first_request" ]'
+check 'the user can still approve the request after the response ended without its reasons' '[ "$out" = "{}" ]'
 verdict false 0 false
 d_prompt d8 'Add a date library'
 d_bash d8 'npm install dayjs'
@@ -1166,14 +1182,23 @@ v_pin_request=$(request_id)
 d_prompt v_pin "Approve $v_pin_request"
 v_before=$(approval_count)
 d_edit v_pin .github/workflows/ci.yml 'actions/checkout@v3' 'actions/checkout@v4'
-check 'a request ID alone does not answer how to pin and presents the request again' \
-    'denied && [ -n "$v_pin_request" ] && [ "$(request_id)" = "$v_pin_request" ] && has "Ask the user whether to pin" &&
-     [ "$(approval_count)" -eq "$v_before" ]'
-d_prompt v_pin "Approve $v_pin_request and pin it by commit SHA"
-verdict true 3 false "$v_pin_request" true true
-d_edit v_pin .github/workflows/ci.yml 'actions/checkout@v3' 'actions/checkout@v4'
-check 'a request ID with a pinning choice goes to the approval reviewer and is allowed' \
-    '[ "$out" = "{}" ] && [ "$(approval_count)" -eq $((v_before + 1)) ]'
+check 'a request number alone approves a CI action as the request shows it' \
+    '[ -n "$v_pin_request" ] && [ "$out" = "{}" ] && [ "$(approval_count)" -eq "$v_before" ]'
+# The interpretation may read a reply that names a request and adds a pin as a request approval only.
+# The operation then differs from the request, and the approval reviewer reads the reply in context.
+d_prompt v_sha 'Pin the checkout action'
+d_edit v_sha .github/workflows/ci.yml 'actions/checkout@v3' 'actions/checkout@cccccccccccccccccccccccccccccccccccccc42'
+v_sha_request=$(request_id)
+d_prompt v_sha "Approve $v_sha_request, pin it by the commit SHA of v4.2.2"
+printf '{"seq":2,"approved_requests":["%s"],"directive":false,"ranges":[],"revocations":[],"unsupported":""}\n' \
+    "$v_sha_request" > "$scratch/v-sha-interpret.jsonl"
+verdict true 2 false
+v_before=$(approval_count)
+FAKE_INTERPRET="$scratch/v-sha-interpret.jsonl" \
+    d_edit v_sha .github/workflows/ci.yml 'actions/checkout@v3' 'actions/checkout@cccccccccccccccccccccccccccccccccccccc22'
+check 'a request approval for an operation that differs goes to the approval reviewer' \
+    '[ -n "$v_sha_request" ] && [ "$out" = "{}" ] && [ "$(approval_count)" -eq $((v_before + 1)) ] &&
+     grep -q "pin it by the commit SHA of v4.2.2" "$(approval_prompts | tail -n 1)"'
 
 # --- Scope rules ---------------------------------------------------------------------------------
 # A range lets the operations it covers run without a request until the session ends or the user
@@ -1391,9 +1416,9 @@ check 'a Codex start without a source ends the range' '[[ "$c_before" != *"\"per
 # Each protected operation of a call is judged on its own: a held call names the approved operations
 # for a separate run, and only the refused ones get a request.
 export FAKE_REVIEW_LOG="$scratch/per-op-log"
-request_count() { printf '%s' "$out" | grep -o 'R-[0-9a-f]\{12\}' | sort -u | grep -c .; }
+request_count() { printf '%s' "$out" | grep -o 'request #[0-9]*' | sort -u | grep -c .; }
 op_verdict() {  # op_verdict OP APPROVED: one entry of a per-operation verdict
-    printf '{"op":%s,"approved":%s,"scope_changed":false,"request_id":"","version_named":false,"pin_format_decided":false,"reason":"REASON_SENTINEL_%s"}' \
+    printf '{"op":%s,"approved":%s,"scope_changed":false,"reason":"REASON_SENTINEL_%s"}' \
         "$1" "$2" "$2"
 }
 new_branch() {  # new_branch NAME: a branch with a commit that no other branch keeps
@@ -1421,7 +1446,7 @@ check 'the approved operation runs on its own in the same response without anoth
     '[ "$?" -eq 0 ] && [ "$(git -C "$bare" rev-parse refs/heads/p-main)" = "$(git -C "$repo" rev-parse p-main)" ] &&
      [ "$(approval_count)" -eq 1 ]'
 command_event p_a 'git push origin p-main'
-check 'the approved operation does not run a second time' 'denied && [[ "$out" == *"Approval request R-"* ]]'
+check 'the approved operation does not run a second time' 'denied && [[ "$out" == *"Approval request #"* ]]'
 verdict false 1 false
 command_event p_a 'git branch -D p-gone'
 check 'the refused operation on its own is named by the same request' 'denied && [ "$(request_id)" = "$p_request" ] && [[ "$out" != *"Not approved"* ]]'
@@ -1489,7 +1514,7 @@ FAKE_REVIEW_MODE=fail command_event p_fail 'git push origin p-four'
 check 'a review that cannot run is given as the reason' \
     'denied && [[ "$out" == *"\u000aNot approved: The approval review could not be completed.\u000a"* ]]'
 p_long=$(printf '가%.0s' $(seq 350))
-printf '{"approved":false,"message":1,"scope_changed":false,"request_id":"","version_named":false,"pin_format_decided":false,"reason":"%s"}\n' \
+printf '{"approved":false,"message":1,"scope_changed":false,"reason":"%s"}\n' \
     "$p_long" > "$FAKE_REVIEW_RESPONSE"
 prompt_event p_long 'Push p-four to origin'
 command_event p_long 'git push origin p-four'
@@ -1504,15 +1529,16 @@ check 'a request after a message without an approval or instruction has no reaso
 command_event p_ido 'git push origin p-four:refs/heads/p-other'
 p_second=$(request_id)
 prompt_event p_ido "Approve $p_first"
+verdict false 2 false
 p_before=$(approval_count)
 command_event p_ido 'git push origin p-four:refs/heads/p-other'
-check 'a request after a message that approved only another request names that request' \
-    'denied && [ "$(request_id)" = "$p_second" ] && [ "$(approval_count)" -eq "$p_before" ] &&
-     [[ "$out" == *"\u000aNot approved: The latest message approved only $p_first.\u000a"* ]]'
+check 'an operation that a request-number reply does not cover goes to the approval reviewer' \
+    'denied && [ "$(request_id)" = "$p_second" ] && [ "$(approval_count)" -eq $((p_before + 1)) ] &&
+     [[ "$out" == *"\u000aNot approved: fixture verdict\u000a"* ]]'
 git -C "$repo" update-ref refs/heads/p-four "$(git -C "$repo" commit-tree -p p-four -m p-four-next "main^{tree}")"
 command_event p_ido 'git push origin p-four'
-check 'a request whose effect changed after its ID was approved says so' \
-    'denied && [[ "$out" == *"\u000aNot approved: The expected effect changed after $p_first was approved.\u000a"* ]]'
+check 'a push whose commits changed after its request was approved goes to the reviewer' \
+    'denied && [[ "$out" == *"\u000aNot approved: fixture verdict\u000a"* ]] && grep -q "\"id\":\"$p_first\"" "$(approval_prompts | tail -n 1)"'
 
 # --- Final message of the previous response -------------------------------------------------------
 # A user message is judged with the final message of the response before it, and with no other
@@ -1562,7 +1588,7 @@ stop_event q_a "$q_message"
 check 'three requests presented with their reasons end the response after one reason check' \
     '! stopped && [ "$(printf "%s\n" $q_ids | sort -u | grep -c .)" -eq 3 ] &&
      [ "$(reason_prompts | wc -l | tr -d " ")" -eq $((q_before + 1)) ] &&
-     [ "$(grep -c "^{\"id\":\"R-" "$(reason_prompts | tail -n 1)")" -eq 3 ]'
+     [ "$(grep -c "^{\"id\":\"#" "$(reason_prompts | tail -n 1)")" -eq 3 ]'
 rm -rf -- "$repo/p-dir"
 verdict true 1 false
 unset FAKE_INTERPRET

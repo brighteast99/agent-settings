@@ -99,7 +99,7 @@ case "${FAKE_REVIEW_MODE:-ok}" in
             if [ "${FAKE_REASONS:-true}" = true ]; then
                 printf '{"missing":[]}\n'
             else
-                printf '{"missing":[%s]}\n' "$(grep -o '^{"id":"R-[0-9a-f]*"' "$prompt" | sed 's/^{"id"://' | paste -sd, -)"
+                printf '{"missing":[%s]}\n' "$(grep -o '^{"id":"#[0-9]*"' "$prompt" | sed 's/^{"id"://' | paste -sd, -)"
             fi
         elif [ -n "${FAKE_REVIEW_RESPONSE:-}" ]; then
             operation_verdicts
