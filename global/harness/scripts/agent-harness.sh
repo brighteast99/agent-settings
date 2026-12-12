@@ -847,7 +847,11 @@ emit_deny() {
 }
 
 on_user_prompt() {
-    local seq dir
+    local seq dir prompt
+    # Claude Code delivers a background task notification as a prompt. The agent wrote its text, so
+    # it is not a user message: it neither approves anything nor ends the approvals of the latest one.
+    prompt=$(field prompt)
+    case "${prompt#"${prompt%%[![:space:]]*}"}" in '<task-notification>'*) emit_empty; return ;; esac
     lock_session || { emit_empty; return; }
     seq=$(( $(count_lines "$session/prompts.jsonl") + 1 ))
     dir=$(repo_root "$(base_dir)")

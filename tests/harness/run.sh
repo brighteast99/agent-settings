@@ -1087,6 +1087,17 @@ check 'a request shown with its reasons ends the response' '[ "$out" = "{}" ]'
 export FAKE_REVIEW_LOG="$scratch/interpret-log"
 interp_prompts() { grep -l '^Interpret the user messages' "$FAKE_REVIEW_LOG"/prompt.* 2> /dev/null | by_number; }
 messages_of() { cat "$state/$1/messages.jsonl" 2> /dev/null; }
+
+# A background task notification arrives as a prompt, but it is not a user message: the instruction
+# before it still applies, and the notification text never reaches the reviewers as user intent.
+prompt_event notified 'Push main to origin once the tests finish'
+prompt_event notified $'<task-notification>\n<summary>Background command "NOTIFICATION_SENTINEL" completed (exit code 0)</summary>\n</task-notification>'
+check 'a task notification is not recorded as a user message' '[ "$out" = "{}" ] && [ "$(grep -c . "$state/notified/prompts.jsonl")" -eq 1 ]'
+verdict true 1 false
+command_event notified 'git push origin main'
+check 'the instruction before a task notification still covers the push' \
+    '[ "$out" = "{}" ] && ! grep -q NOTIFICATION_SENTINEL "$(approval_prompts | tail -n 1)" && ! grep -q NOTIFICATION_SENTINEL $(interp_prompts)'
+
 verdict false 0 false
 prompt_event i_id 'Tidy up the branches'
 command_event i_id 'git push origin main'
