@@ -856,7 +856,7 @@ on_user_prompt() {
             > "$session/refs.$seq" 2>/dev/null || rm -f "$session/refs.$seq"
         git_losses "$dir" > "$session/losses.$seq" || rm -f "$session/losses.$seq"
         git -C "$dir" stash list --format='%gd (%H)' > "$session/stash.$seq" 2>/dev/null
-        printf '%s\n' "$dir" > "$session/repo.$seq"
+        repo_id "$dir" > "$session/repo.$seq"
     fi
     printf '{"seq":%s,"time":%s,"prompt":%s}\n' "$seq" "$(date +%s)" "$(json_string "$(field prompt)")" \
         >> "$session/prompts.jsonl"
@@ -915,6 +915,18 @@ repo_root() {
     local top
     top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || return 1
     norm_path "$top"
+}
+
+# repo_id DIR: the common git directory of the repository at DIR. Every worktree of one repository
+# shares it, along with its branches, remote-tracking refs and stash, so an instruction given in one
+# worktree applies to the same repository in another.
+repo_id() {
+    local common
+    common=$(git -C "$1" rev-parse --git-common-dir 2>/dev/null) || return 1
+    case "$common" in /*|[A-Za-z]:*) ;; *) common="$1/$common" ;; esac
+    common=$(cd "$common" 2>/dev/null && pwd -P) || return 1
+    norm_path "$common"
+    printf '\n'
 }
 
 record_local_losses() {
@@ -2576,7 +2588,7 @@ approval_changes() {
     repo=$(cat "$session/repo.$seq" 2>/dev/null)
     if [ -s "$work/remote-state" ]; then
         while IFS="$FS" read -r root tracking old target; do
-            if [ "$root" != "$repo" ] || [ ! -f "$session/refs.$seq" ]; then
+            if [ -z "$repo" ] || [ "$(repo_id "$root")" != "$repo" ] || [ ! -f "$session/refs.$seq" ]; then
                 printf 'The repository or its earlier ref state could not be verified for %s.\n' "$target"
                 continue
             fi
@@ -3507,7 +3519,7 @@ SCHEMA
             continue
         fi
         changes=$(with_op "$n" approval_changes "$seq")
-        if [ -n "$repo" ] && [ -n "$dir" ] && [ "$repo" != "$dir" ]; then
+        if [ -n "$repo" ] && [ -n "$dir" ] && [ "$repo" != "$(repo_id "$dir")" ]; then
             changes='The repository differs from the one at the time of the instruction.'
         fi
         if [ -n "$changes" ]; then

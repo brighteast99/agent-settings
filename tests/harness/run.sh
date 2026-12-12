@@ -325,6 +325,22 @@ check 'approval reviewer gets user prompts, request and prior grants without ass
 check 'the PR body goes to the writing reviewer only' \
     'grep -q ASSISTANT_BODY_SENTINEL "$(writing_prompts | tail -n 1)" && ! grep -q ASSISTANT_TEXT_SENTINEL $(writing_prompts)'
 
+# Worktrees of one repository share its refs, so an instruction given in a worktree covers the same
+# push from the main checkout. An instruction given in another clone still does not.
+main_repo=$repo
+git -C "$repo" worktree add -q --detach "$scratch/wt-same" 2> /dev/null
+git clone -q "$bare" "$scratch/other-clone" 2> /dev/null
+repo="$scratch/wt-same" prompt_event wt_same 'Push main to origin'
+verdict true 1 false
+command_event wt_same 'git push origin main'
+check 'an instruction given in a worktree covers the same push from the main checkout' '[ "$out" = "{}" ]'
+repo="$scratch/other-clone" prompt_event other_clone 'Push main to origin'
+verdict true 1 false
+command_event other_clone 'git push origin main'
+check 'an instruction given in another clone does not cover the push' \
+    'denied && [[ "$out" == *"The repository differs from the one at the time of the instruction."* ]]'
+git -C "$main_repo" worktree remove --force "$scratch/wt-same"
+
 prompt_event remote_execution 'Push main to origin as refs/heads/approved-fixture'
 verdict true 1 false
 run_if_allowed remote_execution 'git push -q origin main:refs/heads/approved-fixture'
