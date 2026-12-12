@@ -10,6 +10,8 @@
 # FAKE_REVIEW_LOG: directory that receives the prompt and arguments of each call
 # FAKE_RULE: rule name of writing findings (default current_state)
 # FAKE_HUNK_FORMAT: how writing findings name the hunk: plain (default), suffix ("H3: path"), padded ("H03"), unknown ("H999")
+# Writing reviews report a comment_style_decision finding for each code hunk of a repository without a comment
+# style decision that adds a line containing UNDECIDED.
 # Writing reviews report a finding for each hunk with an added line containing VIOLATION, and accept
 # an exception when a user message that mentions the finding contains "accept".
 set -u
@@ -64,7 +66,16 @@ writing_review() {
         }
         /^=== Hunks/ { section = "hunks"; next }
         /^=== Exception requests/ { section = "exceptions"; next }
-        section == "hunks" && /^--- H[0-9]+: / { hunk = $2; sub(/:$/, "", hunk); next }
+        section == "hunks" && /^--- H[0-9]+: / {
+            hunk = $2; sub(/:$/, "", hunk); undecided = /comment style decision: none\)$/; next
+        }
+        section == "hunks" && /^\+/ && /UNDECIDED/ && undecided && !(hunk in flagged) {
+            flagged[hunk] = 1
+            line = $0; sub(/^\+ */, "", line); sub(/ .*/, "", line)
+            findings = findings (findings == "" ? "" : ",") \
+                "{\"hunk\":" quote(label(hunk)) ",\"line\":" line ",\"rule\":\"comment_style_decision\",\"problem\":\"The file has another comment style.\",\"fix\":\"Ask the user and record the decision.\"}"
+            next
+        }
         section == "hunks" && /^\+/ && /VIOLATION/ && !(hunk in flagged) {
             flagged[hunk] = 1
             line = $0; sub(/^\+ */, "", line); sub(/ .*/, "", line)

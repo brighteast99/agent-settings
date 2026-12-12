@@ -800,6 +800,77 @@ git -C "$nrepo" add unseen.md
 w_bash w3 "git -C $(printf '%s' "$nrepo") commit -m unseen"
 check 'a commit in a repository without a review base is reviewed against HEAD' 'denied && [[ "$out" == *"unseen.md"* ]]'
 
+# Korean comment style: the reviewer gets the decision recorded in AGENTS.md and the Korean lines
+# that a code file had before the change.
+crepo="$scratch/comment-style"
+make_repo "$crepo"
+mkdir -p "$crepo/src" "$crepo/docs"
+{
+    printf '# 설정 파일을 읽습니다.\nLEGACY_ASCII_LINE = 1\n'
+    i=0; while [ $i -lt 18 ]; do printf 'x%s = %s\n' "$i" "$i"; i=$((i + 1)); done
+} > "$crepo/src/legacy.py"
+printf '# Reads the settings.\nvalue = 1\n' > "$crepo/src/plain.py"
+printf '# Project notes\n\nAGENTS_OTHER_TEXT\n' > "$crepo/AGENTS.md"
+git -C "$crepo" add . && git -C "$crepo" commit -q -m style-base
+printf '# 재시도 간격 적용\nretry = 1\n' >> "$crepo/src/legacy.py"
+printf '# Retries on failure.\nretry = 1\n' >> "$crepo/src/plain.py"
+printf '# 새 모듈\nnew = 1\n' > "$crepo/src/fresh.py"
+printf '설정 파일을 읽습니다.\n' > "$crepo/docs/note.md"
+git -C "$crepo" add .
+style_commit() {  # style_commit SESSION
+    w_prompt "$1" 'Add the retry comments'
+    w_bash "$1" "git -C $(printf '%s' "$crepo") commit -m style"
+}
+style_commit cs1
+prompt_file=$(writing_prompts | tail -n 1)
+check 'a code hunk carries the comment style decision, none when AGENTS.md records none' \
+    'grep -q "src/legacy.py (code file in .*; comment style decision: none)" "$prompt_file"'
+check 'the Korean lines that a code file had before the change are sent once' \
+    '[ "$(grep -c "^Korean lines of src/legacy.py before the change:" "$prompt_file")" -eq 1 ] &&
+     grep -q "^1:# 설정 파일을 읽습니다\.$" "$prompt_file"'
+check 'other lines of the file and the rest of AGENTS.md are not sent' \
+    '! grep -q LEGACY_ASCII_LINE "$prompt_file" && ! grep -q AGENTS_OTHER_TEXT "$prompt_file"'
+check 'a new code file with Korean is marked as new' \
+    'grep -A 6 "src/fresh.py (code file" "$prompt_file" | grep -q "did not exist before the change"'
+check 'English comments and documents carry no Korean lines, and documents no decision' \
+    '! grep -q "^Korean lines of src/plain.py" "$prompt_file" && ! grep -q "^Korean lines of docs/note.md" "$prompt_file" &&
+     grep -q "docs/note.md (document file in [^;]*)$" "$prompt_file"'
+printf '# Project notes\n\n- 주석 문체: 기존 문체 따름\n' > "$crepo/AGENTS.md"
+style_commit cs2
+check 'a decision line with a list marker is read from the working tree' \
+    'grep -q "src/legacy.py (code file in .*; comment style decision: 기존 문체 따름)" "$(writing_prompts | tail -n 1)"'
+printf '주석 문체: 명사형 개조식\r\n' > "$crepo/AGENTS.md"
+style_commit cs3
+check 'the other decision value is read' \
+    'grep -q "src/legacy.py (code file in .*; comment style decision: 명사형 개조식)" "$(writing_prompts | tail -n 1)"'
+hook codex "$(printf '{"session_id":"cscodex","turn_id":"t1","hook_event_name":"UserPromptSubmit","cwd":%s,"prompt":"Add the retry comments"}' "$(printf '%s' "$crepo" | quote)")"
+hook codex "$(printf '{"session_id":"cscodex","turn_id":"t1","hook_event_name":"PreToolUse","cwd":%s,"tool_name":"Bash","tool_input":{"command":"git commit -m style"}}' "$(printf '%s' "$crepo" | quote)")"
+check 'the Codex reviewer gets the same decision' \
+    'grep -q "src/legacy.py (code file in .*; comment style decision: 명사형 개조식)" "$(writing_prompts | tail -n 1)"'
+git -C "$crepo" reset -q --hard
+
+# A comment_style finding blocks the commit with its label; a new decision reviews the same hunk again.
+printf '# 재시도 간격을 둡니다. VIOLATION\nwait = 1\n' >> "$crepo/src/legacy.py"
+git -C "$crepo" add src/legacy.py
+FAKE_RULE=comment_style style_commit cs4
+check 'a comment_style finding blocks the commit with the file, line and label' \
+    'denied && [[ "$out" == *"src/legacy.py:21 [comment style]"* ]]'
+git -C "$crepo" reset -q --hard
+printf '# 재시도 간격 적용 UNDECIDED\nwait = 1\n' >> "$crepo/src/legacy.py"
+git -C "$crepo" add src/legacy.py
+style_commit cs5
+check 'a comment_style_decision finding blocks the commit until a decision is recorded' \
+    'denied && [[ "$out" == *"src/legacy.py:21 [comment style decision needed]"* ]]'
+reviews_before=$(writing_prompts | wc -l)
+printf '# Project notes\n\n- 주석 문체: 명사형 개조식\n' > "$crepo/AGENTS.md"
+style_commit cs5
+check 'recording a decision reviews the same hunk again and clears the finding' \
+    '! denied && [ "$(writing_prompts | wc -l)" -eq $((reviews_before + 1)) ]'
+reviews_before=$(writing_prompts | wc -l)
+style_commit cs5
+check 'an unchanged decision does not review the hunk again' '! denied && [ "$(writing_prompts | wc -l)" -eq "$reviews_before" ]'
+git -C "$crepo" reset -q --hard
+
 # Commit messages with AI authorship marks are blocked before the writing review, with no exception.
 arepo="$scratch/attribution"
 make_repo "$arepo"
@@ -915,7 +986,9 @@ printf 'This overview is based on what the user provided. VIOLATION\n' > "$wrepo
 FAKE_RULE=authorship w_stop au1 'Finished.'
 check 'an authorship finding blocks the response and is shown with its rule' \
     'blocked_stop && [[ "$out" == *"docs/au1.md:1 [authorship]"* ]]'
-check 'the writing reviewer is told the authorship rule name' 'grep -q "current_state, authorship\." "$(writing_prompts | tail -n 1)"'
+check 'the writing reviewer is told the authorship and comment style rule names' \
+    'grep -q "current_state, authorship,$" "$(writing_prompts | tail -n 1)" &&
+     grep -q "^comment_style, comment_style_decision " "$(writing_prompts | tail -n 1)"'
 rm -f -- "$wrepo/docs/au1.md"
 
 # --- GitHub posts -----------------------------------------------------------------------------
