@@ -1,7 +1,7 @@
 ---
 id: 015
 plan: ./plan.md
-status: draft   # draft | approved | done
+status: approved   # draft | approved | done
 analyze: pending   # pending | passed
 ---
 
