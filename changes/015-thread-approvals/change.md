@@ -1,6 +1,6 @@
 ---
 id: 015
-status: draft   # draft | approved | done
+status: approved   # draft | approved | done
 specs: [approval-harness]
 clarify: draft   # draft | approved
 ---
@@ -36,6 +36,8 @@ Claude Code가 claude.ai 프로젝트 스레드로 실행될 때, 하네스가 �
 - claude.ai 플랫폼 자체의 규칙. 에이전트가 coordinator의 전달을 승인으로 보지 않도록 하는 플랫폼 지시는 하네스 밖에 있으므로 바꾸지 않습니다.
 
 ## clarify
+
+모호한 점이 없었습니다.
 
 ## 의사결정
 
