@@ -1,7 +1,7 @@
 ---
 id: 015
 change: ./change.md
-status: draft   # draft | approved | done
+status: approved   # draft | approved | done
 ---
 
 # 015: 프로젝트 스레드의 승인 판정 - 구현 계획
