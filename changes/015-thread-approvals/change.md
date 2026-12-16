@@ -2,7 +2,7 @@
 id: 015
 status: approved   # draft | approved | done
 specs: [approval-harness]
-clarify: draft   # draft | approved
+clarify: approved   # draft | approved
 ---
 
 # 015: 프로젝트 스레드의 승인 판정
