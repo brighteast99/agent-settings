@@ -29,7 +29,7 @@ analyze: passed   # pending | passed
   - 완료 조건: README의 "승인 관문"과 "검토자" 설명에 프로젝트 스레드 항목이 하나 있고, 사용자 원문만 사용자 메시지로 본다는 점, 사용자 원문이 없는 봉투는 이전 승인을 끝낸다는 점, 스레드 메시지가 직전 응답과 보고로 쓰인다는 점, Claude Code에만 적용된다는 점이 적혀 있습니다.
   - 검증 방법: README의 해당 절을 읽고 완료 조건의 네 가지가 FR-11, FR-16, Q-1과 일치하는지 확인합니다.
   - 선행 작업: T-2
-- [ ] T-4 (D-4): 실제 검토자로 AC-35와 AC-36의 판정을 확인하고, 전체 시험을 실행합니다.
+- [x] T-4 (D-4): 실제 검토자로 AC-35와 AC-36의 판정을 확인하고, 전체 시험을 실행합니다.
   - 대상 파일: 없음(임시 저장소와 임시 하네스 상태에서 실행)
   - 완료 조건: 실제 검토자(`claude -p`)로 AC-35와 AC-36의 흐름을 한 번씩 실행한 결과를 확인했고, `bash tests/harness/run.sh` 전체가 통과합니다.
   - 검증 방법: 임시 원격 저장소와 B 브랜치를 만들고, `AGENT_SETTINGS_REVIEWER`를 설정하지 않은 하네스에 T-1, T-2의 사례와 같은 이벤트를 보냅니다. AC-35는 B의 push가 실행되고 다른 브랜치의 push가 보류되는지, AC-36은 인용된 사용자 원문으로 B의 push가 실행되고 coordinator의 글만 있는 두 경우와 원문 없는 봉투 뒤의 push가 보류되는지 확인합니다(approval-harness AC-35, AC-36). 이어서 `bash tests/harness/run.sh` 전체를 실행하여 AC-20, AC-27, AC-32 등 기존 사례가 통과하는지 확인합니다. 실제 검토자를 실행할 수 없는 환경이면 해당 AC를 "미확인"으로 기록하고 보고합니다.
@@ -58,5 +58,6 @@ analyze: passed   # pending | passed
 
 | AC | 결과 | 근거 |
 | --- | --- | --- |
-| approval-harness AC-35 | | |
-| approval-harness AC-36 | | |
+| approval-harness AC-35 | 통과 | 대체 검토자: `bash tests/harness/run.sh`의 프로젝트 스레드 사례 5건이 통과했습니다(스레드 메시지의 질문이 `reply.1`과 해석·승인 검토자 입력에 들어가고, 이유와 함께 스레드 메시지로만 전달한 요청은 응답 종료를 막지 않으며, 이유가 없으면 한 번만 막음). 실제 검토자(`claude -p`, 클라우드 컨테이너): 스레드 메시지로 "b-one 브랜치를 origin에 push해도 될까요?"라고 묻고 마지막 텍스트에는 질문이 없는 Stop 뒤에 봉투의 "응"으로 답하자 b-one의 push가 실행되고 other의 push는 보류되었습니다. 하네스가 발급한 요청 #1을 이유와 함께 스레드 메시지로만 전달한 Stop은 막히지 않았습니다. |
+| approval-harness AC-36 | 통과 | 대체 검토자: `run.sh`의 봉투 사례 8건이 통과했습니다(note 앞 cited만 저장, note만 있거나 note 안에 cited 태그를 넣은 relay는 빈 메시지로 저장되고 검토자 호출 없이 보류, 원문 없는 봉투 뒤의 이전 승인 보류, 이스케이프된 태그는 추출 뒤에 풀림, 봉투 없는 프롬프트와 Codex 프롬프트는 전체 저장). 실제 검토자: 인용된 "b-three를 origin에 push해"로 b-three의 push가 실행되었고, coordinator의 글만 있는 relay, note 안에 cited 태그를 넣은 relay, 원문 없는 봉투 뒤의 push는 모두 보류되었습니다. 봉투 없는 일반 메시지 "b-four를 origin에 push해"로는 push가 실행되었습니다. 컨테이너에 Codex CLI가 없어 Codex의 실제 판정은 실행하지 못했고, Codex는 저장 단계의 사례로만 확인했습니다(Codex 판정 코드는 이 변경에서 바뀌지 않음). |
+| 기존 AC | 통과 | `bash tests/harness/run.sh` 전체 통과("All harness tests passed"). 클라우드 체크아웃에서는 `tests/harness/fake-reviewer.sh`에 실행 권한을 준 뒤 실행했습니다. |
