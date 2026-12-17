@@ -846,6 +846,55 @@ emit_deny() {
         "$(json_string "$reason")"
 }
 
+# In a claude.ai project thread a prompt is an envelope that the platform writes. Only the user's own
+# words in it are a user message: a <message> marked from="human" and trust="principal", and a
+# <cited author="user"> that the platform put in a <relay> before the relay's first <note>. The note
+# and everything after it are another Claude's words, so a tag that looks like a quote there is not
+# one. Character references are decoded only after the tags are found.
+IFS= read -r -d "" ENVELOPE_TEXT <<'AWK' || true
+function decode(t) {
+    gsub(/&#34;|&quot;/, "\"", t); gsub(/&#39;/, "'", t)
+    gsub(/&lt;/, "<", t); gsub(/&gt;/, ">", t); gsub(/&amp;/, "\\&", t)
+    sub(/^[ \t\r\n]+/, "", t); sub(/[ \t\r\n]+$/, "", t)
+    return t
+}
+function keep(t) { t = decode(t); if (t != "") out = out (out == "" ? "" : "\n\n") t }
+{ s = s (NR > 1 ? "\n" : "") $0 }
+END {
+    out = ""; in_relay = 0; noted = 0
+    while ((i = index(s, "<")) > 0) {
+        s = substr(s, i)
+        j = index(s, ">")
+        if (j == 0) break
+        tag = substr(s, 1, j)
+        name = tag; sub(/^<\/?/, "", name); sub(/[ \t\r\n\/>].*$/, "", name)
+        closing = substr(tag, 2, 1) == "/"
+        s = substr(s, j + 1)
+        if (name == "relay") { in_relay = !closing; noted = 0; continue }
+        if (closing) continue
+        if (name == "note" && in_relay) { noted = 1; continue }
+        if (name == "message" && index(tag, "from=\"human\"") && index(tag, "trust=\"principal\"")) end_tag = "</message>"
+        else if (name == "cited" && in_relay && !noted && index(tag, "author=\"user\"")) end_tag = "</cited>"
+        else continue
+        k = index(s, end_tag)
+        if (k == 0) break
+        keep(substr(s, 1, k - 1))
+        s = substr(s, k + length(end_tag))
+    }
+    printf "%s", out
+}
+AWK
+
+# user_text PROMPT: the user's own words in PROMPT. Outside a Claude Code project thread the prompt
+# is the user's message as it is.
+user_text() {
+    if [ "$tool" = claude ] && case "$1" in *'<wake '*|*'<coordinator-relay>'*) true ;; *) false ;; esac; then
+        printf '%s' "$1" | LC_ALL=C awk "$ENVELOPE_TEXT"
+    else
+        printf '%s' "$1"
+    fi
+}
+
 on_user_prompt() {
     local seq dir prompt
     # Claude Code delivers a background task notification as a prompt. The agent wrote its text, so
@@ -862,7 +911,7 @@ on_user_prompt() {
         git -C "$dir" stash list --format='%gd (%H)' > "$session/stash.$seq" 2>/dev/null
         repo_id "$dir" > "$session/repo.$seq"
     fi
-    printf '{"seq":%s,"time":%s,"prompt":%s}\n' "$seq" "$(date +%s)" "$(json_string "$(field prompt)")" \
+    printf '{"seq":%s,"time":%s,"prompt":%s}\n' "$seq" "$(date +%s)" "$(json_string "$(user_text "$prompt")")" \
         >> "$session/prompts.jsonl"
     refresh_bases "$dir"
     emit_empty
@@ -2241,6 +2290,12 @@ on_pre_tool_use() {
         emit_deny "Blocked: the agent harness state directory is managed by the harness and cannot be used by tool calls."
         return
     fi
+    # In a claude.ai project thread the user reads what the agent sends with the thread message tool,
+    # not the final text of the response, so those messages belong to the response's final message.
+    if [ "$tool" = claude ] && [ "$(field tool_name)" = mcp__hearthbot__post_message ] && has_field tool_input.text &&
+        lock_session; then
+        { field tool_input.text; printf '\n\n'; } >> "$session/posted.$(count_lines "$session/prompts.jsonl")"
+    fi
     classify_call
     case "$(field tool_name)" in
         Edit|Write|MultiEdit|NotebookEdit|apply_patch) if lock_session; then note_edit_targets; fi ;;
@@ -3113,7 +3168,10 @@ interpret_messages() {
     [ "$last" -lt "$total" ] || return 0
     for ((seq=last+1; seq<=total; seq++)); do
         text=$(prompt_text "$seq")
-        if ids=$(id_only_approval "$text"); then
+        # A project thread envelope without the user's own words is stored empty: it approves nothing.
+        if [ -z "$(printf '%s' "$text" | tr -d '[:space:]')" ]; then
+            printf 'M%s%s%sfalse%s%s%stext\n' "$FS" "$seq" "$FS" "$FS" "$FS" "$FS" >> "$work/interpretation"
+        elif ids=$(id_only_approval "$text"); then
             printf 'M%s%s%sfalse%s%s%s%stext\n' "$FS" "$seq" "$FS" "$FS" "$(printf '%s' "$ids" | tr '\n' "$WS")" "$FS" "$FS" \
                 >> "$work/interpretation"
         else
@@ -4462,7 +4520,7 @@ on_stop() {
 
     total=$(count_lines "$session/prompts.jsonl")
     relayed="$W/relayed.$total"
-    message=$(field last_assistant_message)
+    message=$(cat "$session/posted.$total" 2> /dev/null; field last_assistant_message)
     # The final message of this response tells the next user message what "the rest" or "yes" refers
     # to. Lists and questions end a message, so the end of a long one is kept.
     printf '%s' "$message" | tail -c 8000 > "$session/reply.$total"
@@ -4546,6 +4604,9 @@ $report"
         notice="${notice}The agent harness stopped blocking after $stop_block_limit attempts in this response. Commits stay blocked until these items are resolved.
 "
     fi
+    # The response ends here; the thread messages of a later response after a task notification
+    # belong to that response only.
+    rm -f -- "$session/posted.$total"
     if writing_unresolved || [ -n "$notice" ]; then
         emit_stop '' "$notice$report"
     elif [ -n "$report" ]; then
@@ -4889,7 +4950,7 @@ run_hook() {
         last_assistant_message stop_hook_active cwd scratchpad_dir tool_input.owner tool_input.repo \
         tool_input.repo_full_name tool_input.repository tool_input.pullNumber tool_input.pull_number tool_input.pr_number \
         tool_input.issue_number tool_input.ref tool_input.head tool_input.base tool_input.draft tool_input.file_path \
-        tool_input.notebook_path tool_input.title tool_input.body source; then
+        tool_input.notebook_path tool_input.title tool_input.body tool_input.text source; then
         # Without a readable event, only a tool call can still be held safely.
         if grep -q '"PreToolUse"' "$work/input.json" 2>/dev/null; then
             emit_deny "Blocked: the agent harness could not read the hook input."

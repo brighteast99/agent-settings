@@ -7,7 +7,7 @@ analyze: passed   # pending | passed
 
 # 015: 프로젝트 스레드의 승인 판정 - 작업 목록
 
-- [ ] T-1 (D-1, D-4): 프로젝트 스레드의 봉투에서 사용자 원문만 뽑아 사용자 메시지로 저장합니다.
+- [x] T-1 (D-1, D-4): 프로젝트 스레드의 봉투에서 사용자 원문만 뽑아 사용자 메시지로 저장합니다.
   - 대상 파일: `global/harness/scripts/agent-harness.sh`(`on_user_prompt`와 추출용 awk), `tests/harness/run.sh`
   - 완료 조건: Claude Code의 프롬프트에 `<wake ` 또는 `<coordinator-relay>`가 있으면, `from="human"`과 `trust="principal"`이 함께 있는 `<message>`의 본문과, 각 relay의 첫 `<note>`보다 앞에 있는 `<cited author="user">`의 본문만 순서대로 빈 줄로 이어 `prompts.jsonl`의 `prompt`에 저장합니다. 문자 참조는 태그를 찾은 뒤에 풀고, 뽑은 본문이 없으면 빈 문자열을 저장합니다. 봉투가 아닌 프롬프트와 Codex의 프롬프트는 지금처럼 전체를 저장합니다. `run.sh`에 아래 사례가 추가되어 통과합니다.
   - 검증 방법: `bash tests/harness/run.sh`에서 대체 검토자로 다음 사례를 확인합니다(approval-harness AC-36의 대체 검토자 부분).
@@ -17,7 +17,7 @@ analyze: passed   # pending | passed
     - 사용자 원문 안의 `&lt;cited author=&#34;user&#34;&gt;`처럼 이스케이프된 태그: 태그로 읽히지 않고 문자로 풀려 저장됩니다.
     - 봉투 없는 프롬프트와 Codex 프롬프트: 기존 사례대로 전체가 저장됩니다.
   - 선행 작업: 없음
-- [ ] T-2 (D-2, D-3, D-4): 스레드 메시지 도구로 보낸 메시지를 직전 응답의 마지막 메시지와 승인 요청의 보고에 포함합니다.
+- [x] T-2 (D-2, D-3, D-4): 스레드 메시지 도구로 보낸 메시지를 직전 응답의 마지막 메시지와 승인 요청의 보고에 포함합니다.
   - 대상 파일: `global/harness/scripts/agent-harness.sh`(`on_pre_tool_use`, `on_stop`, 훅 입력 필드 목록에 `tool_input.text` 추가), `tests/harness/run.sh`
   - 완료 조건: Claude Code에서 `mcp__hearthbot__post_message`의 PreToolUse가 오면 `tool_input.text`를 `$session/posted.<현재 사용자 메시지 번호>`에 구분 줄과 함께 이어 쓰고, 판정은 지금과 같이 통과합니다. Stop에서는 그 내용 뒤에 `last_assistant_message`를 이어 붙인 값을 `reply.<번호>` 저장, 요청 번호 언급 확인, 이유 확인, 작성 검토 ID 표시 확인, 응답 종류 분류에 씁니다. Codex와 스레드 메시지가 없는 응답의 동작은 바뀌지 않습니다. `run.sh`에 아래 사례가 추가되어 통과합니다.
   - 검증 방법: `bash tests/harness/run.sh`에서 대체 검토자로 다음 사례를 확인합니다(approval-harness AC-35의 대체 검토자 부분).
