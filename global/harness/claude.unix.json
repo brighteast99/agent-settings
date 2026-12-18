@@ -3,6 +3,8 @@
     "SessionStart": [{"hooks":[{"type":"command","command":"agent-harness.sh","timeout":300}]}],
     "UserPromptSubmit": [{"hooks":[{"type":"command","command":"agent-harness.sh","timeout":300}]}],
     "PreToolUse": [{"matcher":"Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|mcp__.*","hooks":[{"type":"command","command":"agent-harness.sh","timeout":300}]}],
+    "PostToolUse": [{"matcher":"Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|mcp__.*","hooks":[{"type":"command","command":"agent-harness.sh","timeout":300}]}],
+    "PostToolUseFailure": [{"matcher":"Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|mcp__.*","hooks":[{"type":"command","command":"agent-harness.sh","timeout":300}]}],
     "Stop": [{"hooks":[{"type":"command","command":"agent-harness.sh","timeout":300}]}]
   }
 }

@@ -22,13 +22,27 @@ pass() { printf 'PASS %s\n' "$1"; }
 fail() { printf 'FAIL %s\n' "$1"; failures=$((failures + 1)); }
 check() { if eval "$2"; then pass "$1"; else fail "$1"; fi; }
 
-# hook TOOL JSON: runs one hook event and stores stdout and the exit code.
+# hook TOOL JSON: runs one hook event and stores stdout and the exit code. A PreToolUse event that is
+# not denied is followed by the event of the call having run: POST_EVENT, PostToolUse by default, or
+# none for a call that never runs. The stored output stays that of the PreToolUse event.
 hook() {
-    local tool=$1 json=$2
-    if [ "$tool" = claude ]; then
-        out=$(printf '%s' "$json" | CLAUDECODE=1 bash "$harness")
+    local tool=$1 json=$2 post=${POST_EVENT:-PostToolUse} pre_out pre_code
+    run_one_hook "$tool" "$json"
+    case "$json" in
+        *'"hook_event_name":"PreToolUse"'*)
+            if [ "$post" != none ] && ! denied; then
+                pre_out=$out pre_code=$code
+                run_one_hook "$tool" "$(printf '%s' "$json" | sed "s/\"hook_event_name\":\"PreToolUse\"/\"hook_event_name\":\"$post\"/")"
+                out=$pre_out code=$pre_code
+            fi
+            ;;
+    esac
+}
+run_one_hook() {
+    if [ "$1" = claude ]; then
+        out=$(printf '%s' "$2" | CLAUDECODE=1 bash "$harness")
     else
-        out=$(printf '%s' "$json" | bash "$harness")
+        out=$(printf '%s' "$2" | bash "$harness")
     fi
     code=$?
 }
@@ -363,6 +377,45 @@ batch_grants="$scratch/claude/agent-settings/harness-state/batch/grants.jsonl"
 check 'the batch records one use of each protected action' '[ "$(wc -l < "$batch_grants")" -eq 2 ]'
 command_event batch 'gh pr create --repo sample/project --head feature --base main --draft --body summary'
 check 'a batch approval cannot be reused as a standalone PR approval' 'denied && [ -n "$(request_id)" ]'
+
+# An approval is used once its call has run. A call stopped after the harness allowed it, or a single
+# GitHub write or push that failed, leaves the approval unused; a failed call of several operations uses it.
+pr_create='gh pr create --repo sample/project --head feature --base main --draft --body summary'
+prompt_event nopost 'Open a draft PR from feature to main in sample/project'
+verdict true 1 false
+POST_EVENT=none command_event nopost "$pr_create"
+POST_EVENT=none command_event nopost "$pr_create"
+check 'without events after calls in the session, a call that passed counts as used' 'denied && [[ "$out" == *"already used"* ]]'
+prompt_event unrun 'Open a draft PR from feature to main in sample/project'
+command_event unrun 'git status'
+verdict true 1 false
+POST_EVENT=none command_event unrun "$pr_create"
+unrun_grants="$scratch/claude/agent-settings/harness-state/unrun/grants.jsonl"
+check 'a call that never ran records no use of the approval' '[ "$out" = "{}" ] && [ ! -s "$unrun_grants" ]'
+command_event unrun "$pr_create"
+check 'the same operation runs again after a call that never ran' '[ "$out" = "{}" ] && [ "$(wc -l < "$unrun_grants")" -eq 1 ]'
+command_event unrun "$pr_create"
+check 'the approval is used once the call has run' 'denied && [[ "$out" == *"already used"* ]]'
+prompt_event failed_single 'Open a draft PR from feature to main in sample/project'
+verdict true 1 false
+POST_EVENT=PostToolUseFailure command_event failed_single "$pr_create"
+check 'a failed single GitHub write leaves the approval unused' \
+    '[ "$out" = "{}" ] && [ ! -s "$scratch/claude/agent-settings/harness-state/failed_single/grants.jsonl" ]'
+command_event failed_single "$pr_create"
+check 'the failed GitHub write runs again with the same approval' '[ "$out" = "{}" ]'
+prompt_event failed_batch 'Push main to origin and open a draft PR from feature to main in sample/project'
+verdict true 1 false
+POST_EVENT=PostToolUseFailure command_event failed_batch "git push origin main; $pr_create"
+check 'a failed call of several operations uses the approval' \
+    '[ "$out" = "{}" ] && [ "$(wc -l < "$scratch/claude/agent-settings/harness-state/failed_batch/grants.jsonl")" -eq 2 ]'
+command_event failed_batch "git push origin main; $pr_create"
+check 'a failed call of several operations does not run again' 'denied && [[ "$out" == *"already used"* ]]'
+prompt_event unrun_next 'Open a draft PR from feature to main in sample/project'
+verdict true 1 false
+POST_EVENT=none command_event unrun_next "$pr_create"
+prompt_event unrun_next 'thanks'
+check 'the next user message discards the uses of calls that never ran' \
+    '[ ! -e "$scratch/claude/agent-settings/harness-state/unrun_next/pending" ]'
 
 prompt_event moot 'Tidy up the branches'
 verdict false 0 false
@@ -1815,16 +1868,16 @@ mkdir -p "$status_home/hooks/agent-settings" "$status_home/skills/writing-rules"
 : > "$status_home/hooks/agent-settings/agent-harness.sh"
 : > "$status_home/skills/writing-rules/SKILL.md"
 entry='[{"hooks":[{"type":"command","command":"\"/bin/bash\" \"/h/agent-harness.sh\""}]}]'
-printf '{"hooks":{"SessionStart":%s,"UserPromptSubmit":%s,"PreToolUse":%s,"Stop":%s}}\n' "$entry" "$entry" "$entry" "$entry" \
+printf '{"hooks":{"SessionStart":%s,"UserPromptSubmit":%s,"PreToolUse":%s,"PostToolUse":%s,"PostToolUseFailure":%s,"Stop":%s}}\n' "$entry" "$entry" "$entry" "$entry" "$entry" "$entry" \
     > "$status_home/settings.json"
 out=$(cd "$wrepo" && CLAUDE_CONFIG_DIR="$status_home" bash "$harness" status claude)
 check 'status lists the registered hooks, script, reviewer models, rules and repository' \
-    '[[ "$out" == *"hooks: registered for SessionStart UserPromptSubmit PreToolUse Stop"* &&
+    '[[ "$out" == *"hooks: registered for SessionStart UserPromptSubmit PreToolUse PostToolUse PostToolUseFailure Stop"* &&
        "$out" == *"script: $status_home/hooks/agent-settings/agent-harness.sh"* &&
        "$out" == *"models: approval opus, interpret opus, writing sonnet, classify haiku"* &&
        "$out" == *"writing rules: $status_home/skills/writing-rules/SKILL.md"* && "$out" == *"is a Git repository"* &&
        "$out" == *"Not covered:"* ]]'
-printf '{"hooks":{"SessionStart":%s,"UserPromptSubmit":%s,"PreToolUse":%s}}\n' "$entry" "$entry" "$entry" > "$status_home/settings.json"
+printf '{"hooks":{"SessionStart":%s,"UserPromptSubmit":%s,"PreToolUse":%s,"PostToolUse":%s,"PostToolUseFailure":%s}}\n' "$entry" "$entry" "$entry" "$entry" "$entry" > "$status_home/settings.json"
 rm -f -- "$status_home/hooks/agent-settings/agent-harness.sh"
 out=$(cd "$scratch/plain" && CLAUDE_CONFIG_DIR="$status_home" bash "$harness" status claude)
 check 'status names a missing hook event, a missing script and a directory outside Git' \
@@ -1833,20 +1886,20 @@ check 'status names a missing hook event, a missing script and a directory outsi
 # The Windows installer encodes the script path into the command and records the command in its state.
 encoded='powershell.exe -NoProfile -EncodedCommand JgAgACcAQwA6AFwA; exit $LASTEXITCODE'
 entry="[{\"hooks\":[{\"type\":\"command\",\"command\":\"$encoded\"}]}]"
-printf '{"hooks":{"SessionStart":%s,"UserPromptSubmit":%s,"PreToolUse":%s,"Stop":%s}}\n' "$entry" "$entry" "$entry" "$entry" \
+printf '{"hooks":{"SessionStart":%s,"UserPromptSubmit":%s,"PreToolUse":%s,"PostToolUse":%s,"PostToolUseFailure":%s,"Stop":%s}}\n' "$entry" "$entry" "$entry" "$entry" "$entry" "$entry" \
     > "$status_home/settings.json"
 records=
-for event in SessionStart UserPromptSubmit PreToolUse Stop; do
+for event in SessionStart UserPromptSubmit PreToolUse PostToolUse PostToolUseFailure Stop; do
     records="$records${records:+,}{\"id\":\"$event:0\",\"event\":\"$event\",\"file\":\"agent-harness.sh\",\"digest\":\"0\",\"group\":{\"hooks\":[{\"type\":\"command\",\"command\":\"$encoded\"}]}}"
 done
 printf '{"records":[%s]}\n' "$records" > "$status_home/.agent-settings-harness.json"
 out=$(CLAUDE_CONFIG_DIR="$status_home" bash "$harness" status claude)
 check 'status counts an encoded Windows hook command that the installer recorded' \
-    '[[ "$out" == *"hooks: registered for SessionStart UserPromptSubmit PreToolUse Stop"* ]]'
+    '[[ "$out" == *"hooks: registered for SessionStart UserPromptSubmit PreToolUse PostToolUse PostToolUseFailure Stop"* ]]'
 rm -f -- "$status_home/.agent-settings-harness.json"
 out=$(CLAUDE_CONFIG_DIR="$status_home" bash "$harness" status claude)
 check 'status does not count an encoded command that the installer did not record' \
-    '[[ "$out" == *"hooks: not registered for SessionStart UserPromptSubmit PreToolUse Stop in"* ]]'
+    '[[ "$out" == *"hooks: not registered for SessionStart UserPromptSubmit PreToolUse PostToolUse PostToolUseFailure Stop in"* ]]'
 mkdir -p "$scratch/status-codex"
 printf '[hooks.state."hooks.json:session_start:0:0"]\ntrusted_hash = "x"\n' > "$scratch/status-codex/config.toml"
 out=$(CODEX_HOME="$scratch/status-codex" bash "$harness" status codex)

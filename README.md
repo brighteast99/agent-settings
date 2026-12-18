@@ -53,7 +53,7 @@ bash install.sh --tool codex --enable-auto-sync
 
 ## 전역 하네스 훅
 
-Claude Code와 Codex에 `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`의 사용자 명령 훅을 추가할 수 있습니다. Codex에는 `SubagentStart`와 `SubagentStop`도 추가할 수 있습니다. `Stop`은 세션을 닫는 시점이 아니라 현재 응답을 끝내려는 시점입니다.
+Claude Code와 Codex에 `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`의 사용자 명령 훅을 추가할 수 있습니다. Claude Code에는 `PostToolUseFailure`도 추가할 수 있습니다. Codex에는 `SubagentStart`와 `SubagentStop`도 추가할 수 있습니다. `Stop`은 세션을 닫는 시점이 아니라 현재 응답을 끝내려는 시점입니다.
 
 - `global/harness/`에 도구와 운영체제에 맞는 선언 파일을 둡니다. 이름은 `claude.windows.json`, `claude.unix.json`, `codex.windows.json`, `codex.unix.json`입니다.
 - 선언은 대상 도구의 `hooks` JSON 형식을 사용합니다. 명령의 `command`에는 `global/harness/scripts/` 바로 아래에 있는 실행 파일 이름을 적습니다. macOS와 Linux는 `.sh`를 사용하고, Windows는 `.ps1`이나 `.sh`를 사용합니다. Windows의 `.sh`는 Git for Windows의 bash로 실행합니다. 설치기는 `git --exec-path`에서 Git for Windows의 위치를 찾아, 그 아래 `bin\bash.exe`의 절대 경로를 명령에 넣습니다. Git Bash를 찾지 못하면 그 훅을 등록하지 않고 사유를 표시하며, WSL의 `bash.exe`는 사용하지 않습니다. 스크립트의 입력과 출력 형식은 각 도구의 훅 계약을 따릅니다. [Claude Code 훅](https://code.claude.com/docs/en/hooks) · [Codex 훅](https://learn.chatgpt.com/docs/hooks)
@@ -80,7 +80,7 @@ Codex의 `PreToolUse`는 도구 실행 전에 검증 결과를 받아야 하므�
 
 ## 에이전트 하네스
 
-`global/harness/scripts/agent-harness.sh`는 에이전트의 지침 준수에 의존하지 않고 두 가지 관문을 적용하는 훅입니다. 설치기는 이 스크립트를 설정 홈의 `hooks/agent-settings/`에 두고 `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `Stop`에 등록합니다. Codex에는 `SubagentStart`와 `SubagentStop`도 등록합니다. 세션별 기록은 설정 홈의 `agent-settings/harness-state/`에 남으며, 에이전트가 지원하는 도구로 이 디렉터리를 고치려고 하면 차단됩니다. 두 관문은 에이전트의 실수를 막는 장치이고, 의도적인 우회를 막는 보안 경계는 아닙니다.
+`global/harness/scripts/agent-harness.sh`는 에이전트의 지침 준수에 의존하지 않고 두 가지 관문을 적용하는 훅입니다. 설치기는 이 스크립트를 설정 홈의 `hooks/agent-settings/`에 두고 `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`에 등록합니다. Claude Code에는 `PostToolUseFailure`도, Codex에는 `SubagentStart`와 `SubagentStop`도 등록합니다. 세션별 기록은 설정 홈의 `agent-settings/harness-state/`에 남으며, 에이전트가 지원하는 도구로 이 디렉터리를 고치려고 하면 차단됩니다. 두 관문은 에이전트의 실수를 막는 장치이고, 의도적인 우회를 막는 보안 경계는 아닙니다.
 
 ### 승인 관문
 
@@ -97,6 +97,7 @@ Codex의 `PreToolUse`는 도구 실행 전에 검증 결과를 받아야 하므�
 - **승인의 유효 구간**: 승인은 그 사용자 메시지에 대한 응답 안에서만 유효합니다. 다음 사용자 메시지가 오면 아직 실행하지 않은 승인도 인정하지 않으므로, 같은 작업은 다시 승인을 받아야 합니다. 범위 승인만 이 제한을 받지 않습니다.
 - **요청 형식**: 승인 요청은 승인되지 않은 보호 대상 작업 하나마다 만들어지며, 요청 번호, 작업의 종류·대상·예상 결과, 승인 방법이 들어갑니다. 승인 방법에는 번호 없이 동의만 해도 된다는 안내가 있습니다. 최신 사용자 메시지에 지시나 승인이 있었는데도 승인되지 않은 작업에는, 그 이유가 `Not approved:`로 시작하는 한 줄로 붙습니다. 이유는 최신 메시지와 그 작업만 다루며, 하네스가 이전 메시지를 어떻게 판정했는지는 넣지 않습니다. 승인이나 지시가 없는 메시지 뒤의 요청에는 이유 줄이 없습니다. 같은 응답에서 같은 작업을 다시 시도하면 작업 내용과 이유를 반복하지 않고, 그 요청을 이미 제시했다는 한 줄만 돌려줍니다. Claude Code에서는 요청이 사용자 화면에 한 번만 표시됩니다.
 - **승인의 범위**: 사용자의 메시지와 그 메시지가 가리키는 지시, 제안, 요청이 정한 작업 종류, 대상, 방식, 시점이 승인의 범위입니다. "A에 커밋한 뒤 B를 force-with-lease로 push해"는 A의 커밋 뒤에 그 방식으로 하는 push만 허용합니다. 에이전트가 응답 끝에 남은 작업을 나열하고 사용자가 "할 거 다 해"라고 답하면 나열한 작업을 허용하고, 사용자가 뺀 작업("브랜치는 남겨 두고")과 나열과 다른 방식의 실행(일반 push로 나열했는데 강제 push)은 허용하지 않습니다. 승인은 한 번의 실행에만 적용하고, 같은 작업을 반복해서 허용하려면 범위 승인을 씁니다.
+  - 실행의 기준: 승인은 호출이 실제로 실행되었을 때 사용한 것으로 기록합니다. 하네스를 통과한 뒤 다른 훅이나 권한 확인에서 막혀 실행되지 않은 호출, 보호 대상 작업이 push나 GitHub 쓰기 하나뿐인데 실패한 호출은 승인을 사용하지 않으므로, 같은 작업을 다시 실행할 수 있습니다. 여러 작업을 묶은 호출은 실패해도 승인을 사용한 것으로 봅니다. Codex는 실패를 따로 알려 주지 않으므로 실행된 호출은 모두 승인을 사용한 것으로 봅니다.
   - 참고하는 메시지: 하네스는 사용자 메시지 직전에 끝난 응답의 마지막 메시지와 그 응답에서 제시된 요청만 참고합니다. 그보다 앞의 에이전트 메시지에 있는 나열이나 제안에는 적용하지 않습니다.
 - **범위 승인**: "X의 태그 push와 삭제는 해도 된다"나 "X 작업은 알아서 해"처럼 저장소와 작업 종류를 특정해 허용하면, 그 범위 안의 원격 작업은 승인 요청 없이 실행됩니다. 작업 종류는 브랜치 push와 삭제, 태그 push와 삭제, 릴리스, PR, 이슈, Actions, 저장소 설정으로 나누고, 브랜치 이름이나 태그 패턴으로 범위를 좁힐 수 있습니다.
   - 범위가 있어도 승인을 요청하는 작업: 원격 커밋을 덮어쓰는 push, 다른 원격 브랜치에 없는 커밋을 잃는 브랜치 삭제, 열린 PR이 쓰고 있거나 열린 PR을 확인할 수 없는 GitHub 브랜치 삭제, 원격 브랜치 이름 변경, 저장소 삭제, 로컬 작업, 의존성 변경.

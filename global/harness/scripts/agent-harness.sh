@@ -911,6 +911,8 @@ on_user_prompt() {
         git -C "$dir" stash list --format='%gd (%H)' > "$session/stash.$seq" 2>/dev/null
         repo_id "$dir" > "$session/repo.$seq"
     fi
+    # Uses of calls that never ran belong to the previous message, whose approvals end here.
+    rm -rf -- "$session/pending"
     printf '{"seq":%s,"time":%s,"prompt":%s}\n' "$seq" "$(date +%s)" "$(json_string "$(user_text "$prompt")")" \
         >> "$session/prompts.jsonl"
     refresh_bases "$dir"
@@ -3601,7 +3603,7 @@ SCHEMA
 # operation is approved; otherwise each refused operation gets a request, and the approved ones are
 # named for a separate run.
 decide_approval() {
-    local total count n digest key directive ids id request pending= refused= status before after
+    local total count n digest key directive ids id request pending= refused= status before after used_files
     if grep -q "^unclear$FS" "$work/ops"; then
         emit_deny "Blocked by the agent harness: the target or effect could not be determined.
 $(describe_ops)
@@ -3657,6 +3659,10 @@ Use a call with an explicit, verifiable target before requesting approval."
     # An approval runs each operation once. The stable action identities recognize a repeat even
     # if the tips have changed.
     : > "$work/new-grants"
+    # Until the session has seen an event after a call, its client may not send them (hooks declared
+    # before this harness version), so a call that waits for one counts as used.
+    used_files=("$session/grants.jsonl" "$work/new-grants")
+    [ -f "$session/post-seen" ] || used_files=("${used_files[@]}" "$session"/pending/*)
     for ((n = 1; n <= count; n++)); do
         status=$(op_file "$n" status)
         case "$status" in
@@ -3665,7 +3671,7 @@ Use a call with an explicit, verifiable target before requesting approval."
             *) refused=1; continue ;;
         esac
         key=$(op_file "$n" key)
-        if grep -q "\"message\":$total,\"key\":\"$key\"" "$session/grants.jsonl" "$work/new-grants" 2> /dev/null; then
+        if grep -q "\"message\":$total,\"key\":\"$key\"" "${used_files[@]}" 2> /dev/null; then
             set_status "$n" deny "The latest message's approval for this operation was already used."
             refused=1
             continue
@@ -3698,7 +3704,9 @@ Use a call with an explicit, verifiable target before requesting approval."
         fi
     fi
     hold_for_main_session && return
-    if ! cat "$work/new-grants" >> "$session/grants.jsonl"; then
+    # The use is recorded once the call has run (see on_post_tool_use): a call that another hook, a
+    # permission check or the user stops after this point never runs, so its approval stays unused.
+    if [ -s "$work/new-grants" ] && ! record_pending_use "$count"; then
         emit_deny 'Blocked: the harness could not record use of the approval.'
         return
     fi
@@ -3707,6 +3715,44 @@ Use a call with an explicit, verifiable target before requesting approval."
     for ((n = 1; n <= count; n++)); do
         request_ids 2 "$(op_file "$n" digest)" >> "$session/resolved"
     done
+    emit_empty
+}
+
+# call_id: names one tool call in its PreToolUse and PostToolUse events. Claude Code gives each call
+# an ID; otherwise the tool name and input identify it.
+call_id() {
+    local id
+    id=$(field tool_use_id)
+    case "$id" in
+        ''|.|..|*[!A-Za-z0-9._-]*) { field tool_name; printf '\n'; field tool_input; } | hash_stream ;;
+        *) printf '%s\n' "$id" ;;
+    esac
+}
+
+# record_pending_use COUNT: keeps the uses in $work/new-grants for this call until it has run. The
+# first line says whether a failure of the call shows that it had no effect: a call with one protected
+# operation that is a git push or a GitHub write. Such a command changes nothing when it fails.
+record_pending_use() {
+    local id single=0
+    id=$(call_id) || return 1
+    if [ "$1" -eq 1 ] && grep -q -e "^remote$FS" -e "^github$FS" "$work/ops"; then single=1; fi
+    mkdir -p "$session/pending" &&
+        { printf 'single=%s\n' "$single"; cat "$work/new-grants"; } > "$session/pending/$id"
+}
+
+# on_post_tool_use FAILED: records the uses of a call that ran. A call that failed without effect
+# (see record_pending_use) leaves its approval unused, so the same operation can run again.
+on_post_tool_use() {
+    local id pending
+    : > "$session/post-seen"
+    id=$(call_id) || { emit_empty; return; }
+    pending="$session/pending/$id"
+    if [ -f "$pending" ]; then
+        if [ "$1" != true ] || [ "$(head -n 1 "$pending")" != single=1 ]; then
+            sed 1d "$pending" >> "$session/grants.jsonl"
+        fi
+        rm -f -- "$pending"
+    fi
     emit_empty
 }
 
@@ -4888,10 +4934,10 @@ status_tool() {
     set_tool "$1"
     if [ "$tool" = claude ]; then
         settings="$tool_home/settings.json"
-        events='SessionStart UserPromptSubmit PreToolUse Stop'
+        events='SessionStart UserPromptSubmit PreToolUse PostToolUse PostToolUseFailure Stop'
     else
         settings="$tool_home/hooks.json"
-        events='SessionStart UserPromptSubmit PreToolUse Stop SubagentStart SubagentStop'
+        events='SessionStart UserPromptSubmit PreToolUse PostToolUse Stop SubagentStart SubagentStop'
     fi
     printf '%s (%s)\n' "$tool" "$tool_home"
     : > "$work/installed-commands"
@@ -4946,7 +4992,7 @@ harness_status() {
 
 run_hook() {
     make_work
-    if ! read_input session_id hook_event_name turn_id tool_name tool_input tool_input.command prompt agent_id \
+    if ! read_input session_id hook_event_name turn_id tool_use_id tool_name tool_input tool_input.command prompt agent_id \
         last_assistant_message stop_hook_active cwd scratchpad_dir tool_input.owner tool_input.repo \
         tool_input.repo_full_name tool_input.repository tool_input.pullNumber tool_input.pull_number tool_input.pr_number \
         tool_input.issue_number tool_input.ref tool_input.head tool_input.base tool_input.draft tool_input.file_path \
@@ -4974,6 +5020,8 @@ run_hook() {
     case "$(field hook_event_name)" in
         UserPromptSubmit) on_user_prompt ;;
         PreToolUse) on_pre_tool_use ;;
+        PostToolUse) on_post_tool_use false ;;
+        PostToolUseFailure) on_post_tool_use true ;;
         SubagentStart|SubagentStop) on_subagent_event "$(field hook_event_name)" ;;
         SessionStart) on_session_start ;;
         Stop) clear_subagents; on_stop ;;
