@@ -44,7 +44,7 @@ function make_command(script, digest, event,    path, guard, code) {
 }
 function event_supported(name) {
     return name == "SessionStart" || name == "UserPromptSubmit" || name == "PreToolUse" ||
-        name == "PostToolUse" || name == "Stop" || name == "SubagentStart" || name == "SubagentStop"
+        name == "PostToolUse" || name == "PostToolUseFailure" || name == "Stop" || name == "SubagentStart" || name == "SubagentStop"
 }
 function metadata(node, name, data) { json_set(node, name, json_scalar("string", data)) }
 function empty_group(    group) {

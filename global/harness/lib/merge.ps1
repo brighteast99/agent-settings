@@ -185,7 +185,7 @@ function Get-HarnessLayout($Incoming, $Current, $Previous, [string[]]$InlineEven
     if ($Incoming.Kind -ne 'object' -or $Current.Kind -ne 'object' -or $Previous.Kind -ne 'object') {
         throw 'Expected user settings, hook declarations and managed state to be objects.'
     }
-    $events = @('SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop', 'SubagentStart', 'SubagentStop')
+    $events = @('SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'Stop', 'SubagentStart', 'SubagentStop')
     $next = [AgentSettings.JsonValue]::new('object')
     $records = [AgentSettings.JsonValue]::new('array')
     $next.Set('records', $records)
