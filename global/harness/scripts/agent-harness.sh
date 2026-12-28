@@ -849,8 +849,11 @@ emit_deny() {
 # In a claude.ai project thread a prompt is an envelope that the platform writes. Only the user's own
 # words in it are a user message: a <message> marked from="human" and trust="principal", and a
 # <cited author="user"> that the platform put in a <relay> before the relay's first <note>. The note
-# and everything after it are another Claude's words, so a tag that looks like a quote there is not
-# one. Character references are decoded only after the tags are found.
+# and everything after it are another Claude's words, and so is the body of any other <message> or
+# <cited>, so a tag that looks like a quote there is not one. Every relay repeats the quotes of the
+# relays before it: a quote whose ID an earlier envelope already brought is not a new message. The
+# first input holds those IDs and the file in CITED_NEW receives the new ones. Character references
+# are decoded only after the tags are found.
 IFS= read -r -d "" ENVELOPE_TEXT <<'AWK' || true
 function decode(t) {
     gsub(/&#34;|&quot;/, "\"", t); gsub(/&#39;/, "'", t)
@@ -859,7 +862,13 @@ function decode(t) {
     return t
 }
 function keep(t) { t = decode(t); if (t != "") out = out (out == "" ? "" : "\n\n") t }
-{ s = s (NR > 1 ? "\n" : "") $0 }
+# The value of the id attribute of TAG, or "" if it has none.
+function tag_id(tag) {
+    if (!match(tag, /[ \t\r\n]id="[^"]*"/)) return ""
+    return substr(tag, RSTART + 5, RLENGTH - 6)
+}
+part == "seen" { seen[$0] = 1; next }
+{ s = s (started++ ? "\n" : "") $0 }
 END {
     out = ""; in_relay = 0; noted = 0
     while ((i = index(s, "<")) > 0) {
@@ -873,26 +882,37 @@ END {
         if (name == "relay") { in_relay = !closing; noted = 0; continue }
         if (closing) continue
         if (name == "note" && in_relay) { noted = 1; continue }
-        if (name == "message" && index(tag, "from=\"human\"") && index(tag, "trust=\"principal\"")) end_tag = "</message>"
-        else if (name == "cited" && in_relay && !noted && index(tag, "author=\"user\"")) end_tag = "</cited>"
+        if (name == "message") users = index(tag, "from=\"human\"") && index(tag, "trust=\"principal\"")
+        else if (name == "cited" && in_relay && !noted) users = index(tag, "author=\"user\"")
         else continue
+        end_tag = "</" name ">"
         k = index(s, end_tag)
         if (k == 0) break
-        keep(substr(s, 1, k - 1))
+        id = tag_id(tag)
+        if (users && !(name == "cited" && id != "" && id in seen)) {
+            keep(substr(s, 1, k - 1))
+            if (id != "") { seen[id] = 1; print id >> ENVIRON["CITED_NEW"] }
+        }
         s = substr(s, k + length(end_tag))
     }
     printf "%s", out
 }
 AWK
 
-# user_text PROMPT: the user's own words in PROMPT. Outside a Claude Code project thread the prompt
-# is the user's message as it is.
-user_text() {
-    if [ "$tool" = claude ] && case "$1" in *'<wake '*|*'<coordinator-relay>'*) true ;; *) false ;; esac; then
-        printf '%s' "$1" | LC_ALL=C awk "$ENVELOPE_TEXT"
-    else
-        printf '%s' "$1"
-    fi
+# is_envelope PROMPT: succeeds for a prompt of a Claude Code project thread. The hook of a Remote
+# Control session gets a relay without the <coordinator-relay> element around it.
+is_envelope() {
+    [ "$tool" = claude ] || return 1
+    case "$1" in *'<wake '*|*'<coordinator-relay>'*|*'<relay from="'*) return 0 ;; esac
+    return 1
+}
+
+# envelope_text PROMPT: the user's own new words in the envelope PROMPT. Needs the session lock.
+envelope_text() {
+    [ -f "$session/cited" ] || : > "$session/cited"
+    : > "$work/cited"
+    printf '%s' "$1" | CITED_NEW="$work/cited" LC_ALL=C awk "$ENVELOPE_TEXT" part=seen "$session/cited" part=text -
+    cat "$work/cited" >> "$session/cited"
 }
 
 on_user_prompt() {
@@ -902,6 +922,12 @@ on_user_prompt() {
     prompt=$(field prompt)
     case "${prompt#"${prompt%%[![:space:]]*}"}" in '<task-notification>'*) emit_empty; return ;; esac
     lock_session || { emit_empty; return; }
+    if is_envelope "$prompt"; then
+        prompt=$(envelope_text "$prompt")
+        # An envelope without new words of the user is not a user message either: the approvals of the
+        # latest one stay valid until the user writes again.
+        if [ -z "$prompt" ]; then emit_empty; return; fi
+    fi
     seq=$(( $(count_lines "$session/prompts.jsonl") + 1 ))
     dir=$(repo_root "$(base_dir)")
     if [ -n "$dir" ]; then
@@ -911,9 +937,15 @@ on_user_prompt() {
         git -C "$dir" stash list --format='%gd (%H)' > "$session/stash.$seq" 2>/dev/null
         repo_id "$dir" > "$session/repo.$seq"
     fi
+    # The session may work on repositories outside its directory; the ones it tried to push are known.
+    awk '!seen[$0]++' "$session/push-repos" 2> /dev/null | while IFS= read -r dir; do
+        [ -d "$dir" ] || continue
+        git -C "$dir" for-each-ref --format='%(refname) %(objectname)' refs/remotes refs/tags \
+            > "$session/refs.$seq.$(repo_key "$(repo_id "$dir")")" 2> /dev/null
+    done
     # Uses of calls that never ran belong to the previous message, whose approvals end here.
     rm -rf -- "$session/pending"
-    printf '{"seq":%s,"time":%s,"prompt":%s}\n' "$seq" "$(date +%s)" "$(json_string "$(user_text "$prompt")")" \
+    printf '{"seq":%s,"time":%s,"prompt":%s}\n' "$seq" "$(date +%s)" "$(json_string "$prompt")" \
         >> "$session/prompts.jsonl"
     refresh_bases "$dir"
     emit_empty
@@ -2645,15 +2677,20 @@ dependency_facts() {
 # --- Approval decisions -------------------------------------------------------------
 
 approval_changes() {
-    local seq=$1 repo root tracking old target prior ref tip
+    local seq=$1 repo root tracking old target prior ref tip refs id
     repo=$(cat "$session/repo.$seq" 2>/dev/null)
     if [ -s "$work/remote-state" ]; then
         while IFS="$FS" read -r root tracking old target; do
-            if [ -z "$repo" ] || [ "$(repo_id "$root")" != "$repo" ] || [ ! -f "$session/refs.$seq" ]; then
+            id=$(repo_id "$root")
+            refs="$session/refs.$seq"
+            [ -n "$repo" ] && [ "$id" = "$repo" ] || refs="$refs.$(repo_key "$id")"
+            if [ ! -f "$refs" ]; then
+                # A push that creates the ref has no remote commit to displace.
+                [ "$old" != absent ] || continue
                 printf 'The repository or its earlier ref state could not be verified for %s.\n' "$target"
                 continue
             fi
-            prior=$(awk -v ref="$tracking" '$1 == ref {print $2; exit}' "$session/refs.$seq")
+            prior=$(awk -v ref="$tracking" '$1 == ref {print $2; exit}' "$refs")
             if [ "${prior:-absent}" != "$old" ]; then
                 printf 'Remote ref %s changed since the instruction (tracked=%s, remote=%s). A forced update can displace remote commits.\n' \
                     "$target" "${prior:-absent}" "$old"
@@ -3170,7 +3207,7 @@ interpret_messages() {
     [ "$last" -lt "$total" ] || return 0
     for ((seq=last+1; seq<=total; seq++)); do
         text=$(prompt_text "$seq")
-        # A project thread envelope without the user's own words is stored empty: it approves nothing.
+        # An empty message approves nothing.
         if [ -z "$(printf '%s' "$text" | tr -d '[:space:]')" ]; then
             printf 'M%s%s%sfalse%s%s%stext\n' "$FS" "$seq" "$FS" "$FS" "$FS" "$FS" >> "$work/interpretation"
         elif ids=$(id_only_approval "$text"); then
@@ -3616,6 +3653,7 @@ Use a call with an explicit, verifiable target before requesting approval."
         emit_deny 'Blocked: the harness could not prepare the approval check.'
         return
     fi
+    cat "$work"/op.*/remote-state 2> /dev/null | cut -d "$FS" -f 1 >> "$session/push-repos"
     if [ "$total" -eq 0 ]; then
         deny_requests "$total"
         return
