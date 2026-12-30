@@ -1,6 +1,6 @@
 ---
 id: 018
-status: approved   # draft | approved | done
+status: done   # draft | approved | done
 specs: [approval-harness, prohibition-harness, decision-harness, writing-harness, agent-defaults]
 clarify: approved   # draft | approved
 ---

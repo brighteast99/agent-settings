@@ -1,7 +1,7 @@
 ---
 id: 018
 change: ./change.md
-status: approved   # draft | approved | done
+status: done   # draft | approved | done
 ---
 
 # 018: 금지·의사결정·승인 하네스의 분리 - 구현 계획
