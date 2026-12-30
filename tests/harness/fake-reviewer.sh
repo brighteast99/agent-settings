@@ -3,7 +3,7 @@
 # FAKE_REVIEW_MODE: ok (default), fail, slow, garbage, array, child
 # FAKE_REVIEW_RESPONSE: approval verdict returned in ok mode, for each operation (see operation_verdicts)
 # FAKE_INTERPRET: file with one message interpretation (a JSON object starting with {"seq":N,) per line;
-#   messages without a line are answered as directives without ranges
+#   messages without a line are answered as directives
 # FAKE_KIND: answer to response kind calls (default completion)
 # FAKE_REASONS: true (default) answers approval request reason calls with no request missing its reasons,
 #   false with every request of the prompt
@@ -27,32 +27,44 @@ if [ -n "$log" ]; then
 fi
 
 interpret_review() {
-    local seq line out= separator=
+    local seq line out= separator= others= others_separator=
     for seq in $(sed -n 's/^=== Message \([0-9]*\)$/\1/p' "$prompt"); do
         line=
         [ -z "${FAKE_INTERPRET:-}" ] || line=$(grep -m 1 "^{\"seq\":$seq," "$FAKE_INTERPRET" 2> /dev/null)
-        [ -n "$line" ] || line="{\"seq\":$seq,\"approved_requests\":[],\"directive\":true,\"ranges\":[],\"revocations\":[],\"unsupported\":\"\"}"
+        [ -n "$line" ] || line="{\"seq\":$seq,\"approved_requests\":[],\"directive\":true,\"standing\":false,\"withdraws\":false}"
+        if [ "$line" = "{\"seq\":$seq,\"approved_requests\":[],\"directive\":false,\"standing\":false,\"withdraws\":false}" ]; then
+            others="$others$others_separator$seq"
+            others_separator=,
+            continue
+        fi
         out="$out$separator$line"
         separator=,
     done
-    printf '{"messages":[%s]}\n' "$out"
+    printf '{"messages":[%s],"others":[%s]}\n' "$out" "$others"
 }
 
-# A verdict file with "operations" is returned as it is. A verdict file without it holds one verdict
-# for the whole call ({"approved":...,"message":...,...}), which is copied to every "=== Operation N" of the prompt.
+# A verdict file with "operations" is returned as it is. A verdict file without it holds the entry of one
+# operation without its number, which is copied to every "=== Operation N" of the prompt.
 operation_verdicts() {
-    local verdict message rest k ops= separator=
+    local verdict k item ops= separator=
     verdict=$(cat "$FAKE_REVIEW_RESPONSE")
     case "$verdict" in
         *'"operations"'*) printf '%s\n' "$verdict"; return ;;
     esac
-    message=$(printf '%s' "$verdict" | sed -n 's/.*"message":\([^,}]*\).*/\1/p')
-    rest=$(printf '%s' "$verdict" | sed 's/"message":[^,}]*,\{0,1\}//; s/^{//')
+    # FAKE_FORBID: the operations whose text in the prompt matches this pattern are forbidden by their first prohibition.
     for k in $(sed -n 's/^=== Operation \([0-9]*\)$/\1/p' "$prompt"); do
-        ops="$ops$separator{\"op\":$k,$rest"
+        item=
+        if [ -n "${FAKE_FORBID:-}" ] && sed -n "/^=== Operation $k\$/,/^=== Operation $((k + 1))\$/p" "$prompt" | grep -q -- "$FAKE_FORBID"; then
+            item=$(sed -n "/^=== Operation $k\$/,/^Prohibitions to judge/s/^Prohibitions to judge.*: F\([0-9]*\).*/\1/p" "$prompt")
+        fi
+        if [ -n "$item" ]; then
+            ops="$ops$separator{\"op\":$k,\"outcome\":\"forbidden\",\"message\":$item,\"finished\":false,\"reason\":\"fixture prohibition\"}"
+        else
+            ops="$ops$separator{\"op\":$k,${verdict#\{}"
+        fi
         separator=,
     done
-    printf '{"message":%s,"operations":[%s]}\n' "${message:-0}" "$ops"
+    printf '{"operations":[%s]}\n' "$ops"
 }
 
 writing_review() {
@@ -100,7 +112,7 @@ writing_review() {
 
 case "${FAKE_REVIEW_MODE:-ok}" in
     ok)
-        if grep -q '"revocations"' "${2:-/dev/null}" 2> /dev/null; then
+        if grep -q '"withdraws"' "${2:-/dev/null}" 2> /dev/null; then
             interpret_review
         elif grep -q '"findings"' "${2:-/dev/null}" 2> /dev/null; then
             writing_review

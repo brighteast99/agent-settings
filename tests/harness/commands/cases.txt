@@ -51,7 +51,7 @@ gh release create v1.0.0
 === github Bash
 gh repo edit --visibility private
 === github Bash
-gh api repos/o/r/issues -f title=x
+gh api repos/o/r/issues/1/labels -f 'labels[]=x'
 === github Bash
 gh api -X DELETE repos/o/r/git/refs/heads/old
 === pass Bash
